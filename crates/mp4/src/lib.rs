@@ -186,8 +186,8 @@ mod tests {
         let mut out = Progressive::new(Cursor::new(Vec::new()), tracks.clone()).unwrap();
         for second in 0..4usize {
             for (t, rate) in [(0usize, 60usize), (1, 47)] {
-                for i in second * rate..(second + 1) * rate {
-                    let s = tracks[t].samples[i];
+                let samples = tracks[t].samples.iter().copied().enumerate();
+                for (i, s) in samples.skip(second * rate).take(rate) {
                     out.push(t, s, &[&payload(t, i, s.size)]).unwrap();
                 }
             }

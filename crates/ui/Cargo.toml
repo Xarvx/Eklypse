@@ -27,7 +27,9 @@ windows.workspace = true
 winit.workspace = true
 
 [target.'cfg(not(windows))'.dependencies]
+eframe = { workspace = true, features = ["wayland", "x11"] }
 egui = { workspace = true, features = ["default_fonts"] }
+rfd = { workspace = true, features = ["xdg-portal"] }
 
 [lints]
 workspace = true

@@ -10,7 +10,6 @@ rust-version = "1.95"
 license = "MIT"
 authors = ["iXarvox"]
 repository = "https://github.com/Xarvx/Eklypse"
-homepage = "https://github.com/Xarvx/Eklypse"
 
 [workspace.dependencies]
 eklypse-core = { path = "crates/core" }
