@@ -1,0 +1,30 @@
+[package]
+name = "eklypse"
+description = "Clips de tus juegos sin que lo notes"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+eklypse-core.workspace = true
+eklypse-games.workspace = true
+eklypse-recorder.workspace = true
+eklypse-ui.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-registry.workspace = true
+
+[target.'cfg(windows)'.build-dependencies]
+winresource.workspace = true
+
+[lints]
+workspace = true

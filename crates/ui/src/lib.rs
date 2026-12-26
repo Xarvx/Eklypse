@@ -1,0 +1,118 @@
+//! La ventana de Eklypse.
+//!
+//! Vive en su propio proceso y solo mientras está abierta: al cerrarla no queda
+//! en memoria ni un byte de la interfaz.
+
+mod app;
+mod demo;
+mod dial;
+mod icons;
+mod pages;
+mod player;
+mod shelf;
+mod skin;
+mod strip;
+mod sys;
+mod widgets;
+
+use std::io::{BufReader, stdin, stdout};
+use std::path::PathBuf;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::thread;
+
+use egui::{Context, IconData, ViewportBuilder, vec2};
+use eklypse_core::paths::Paths;
+use eklypse_core::protocol::{Event, Request, receive, send};
+use eklypse_core::raster::{Mark, mark};
+
+/// Lo que la ventana necesita saber al arrancar.
+pub struct Options {
+    pub paths: Paths,
+    /// Idioma del sistema, como `es-ES`.
+    pub locale: String,
+    /// Identificador y nombre de cada micrófono.
+    pub microphones: fn() -> Vec<(String, String)>,
+    pub demo: Option<Demo>,
+}
+
+/// Datos inventados, para enseñar la ventana sin nada de quien la usa.
+#[derive(Clone, Debug, Default)]
+pub struct Demo {
+    /// Página que se abre.
+    pub page: String,
+    /// Guarda una captura aquí y se cierra.
+    pub shot: Option<PathBuf>,
+    pub size: Option<(f32, f32)>,
+    pub locale: Option<String>,
+    /// `day`, `black` o `fixed`: otro aspecto que el de fábrica.
+    pub look: Option<String>,
+}
+
+/// Los dos extremos de la conversación con el proceso central.
+pub(crate) struct Link {
+    pub inbox: Receiver<Event>,
+    pub requests: Sender<Request>,
+}
+
+impl Link {
+    fn pipe(ctx: &Context) -> Self {
+        let (events, inbox) = channel();
+        let (requests, outbox) = channel::<Request>();
+        let ctx = ctx.clone();
+        thread::spawn(move || {
+            for event in receive(BufReader::new(stdin())) {
+                if events.send(event).is_err() {
+                    return;
+                }
+                ctx.request_repaint();
+            }
+            // El central ha terminado: sin él la ventana no pinta nada.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            ctx.request_repaint();
+        });
+        thread::spawn(move || {
+            let mut out = stdout();
+            for request in outbox {
+                if send(&mut out, &request).is_err() {
+                    return;
+                }
+            }
+        });
+        Self { inbox, requests }
+    }
+}
+
+pub fn run(options: Options) -> Result<(), String> {
+    let icon = IconData { rgba: mark(64, Mark::default()).to_rgba(), width: 64, height: 64 };
+    let size = options.demo.as_ref().and_then(|d| d.size).unwrap_or((1120.0, 740.0));
+    let native = eframe::NativeOptions {
+        viewport: ViewportBuilder::default()
+            .with_title("Eklypse")
+            .with_app_id("eklypse")
+            .with_icon(icon)
+            .with_decorations(false)
+            .with_inner_size(vec2(size.0, size.1))
+            .with_min_inner_size(vec2(900.0, 600.0)),
+        centered: true,
+        dithering: true,
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Eklypse",
+        native,
+        Box::new(|cc| {
+            #[cfg(windows)]
+            if let Some(window) = cc.winit_window() {
+                use winit::platform::windows::WindowExtWindows;
+                window.set_undecorated_shadow(true);
+            }
+            skin::install_fonts(&cc.egui_ctx);
+            let link = match &options.demo {
+                Some(demo) => demo::link(&cc.egui_ctx, demo),
+                None => Link::pipe(&cc.egui_ctx),
+            };
+            Ok(Box::new(app::App::new(&cc.egui_ctx, options, link)))
+        }),
+    )
+    .map_err(|e| e.to_string())
+}

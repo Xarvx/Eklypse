@@ -1,0 +1,39 @@
+//! El grabador: del juego a un búfer de vídeo comprimido y de ahí al disco.
+//!
+//! Todo ocurre en la GPU salvo mover los paquetes ya comprimidos. Vive en su
+//! propio proceso, que solo existe mientras hay un juego abierto.
+
+mod cadence;
+mod nal;
+mod ring;
+mod save;
+
+#[cfg(windows)]
+mod win;
+
+#[cfg(windows)]
+pub use win::{Device, encoders, microphones, run};
+
+#[cfg(not(windows))]
+mod other {
+    use std::sync::mpsc::Receiver;
+
+    use eklypse_core::protocol::{Order, Problem, Report};
+
+    /// Aún no hay captura fuera de Windows: responde con claridad y termina.
+    pub fn run(orders: Receiver<Order>, report: impl Fn(Report) + Send + Sync + 'static) {
+        for order in orders {
+            match order {
+                Order::Start(_) => report(Report::Failed(Problem::NotSupported)),
+                Order::Stop => return,
+                _ => {}
+            }
+        }
+    }
+}
+
+#[cfg(not(windows))]
+pub use other::run;
+
+/// Unidad de tiempo interna: 100 ns, la que usan Windows y Media Foundation.
+pub(crate) const SECOND: i64 = 10_000_000;

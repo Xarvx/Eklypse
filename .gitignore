@@ -1,0 +1,9 @@
+/target
+/eklypse-data
+*.log
+*.tmp
+.vscode/
+.idea/
+.claude/
+Thumbs.db
+desktop.ini

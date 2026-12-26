@@ -1,0 +1,85 @@
+# Arquitectura de Eklypse
+
+La regla que decide casi todo: mientras juegas, Eklypse tiene que gastar lo menos posible.
+
+## Mapa
+
+| Pieza | Carpeta | Depende del sistema |
+| --- | --- | --- |
+| Perfiles, ajustes, temas, paleta, mensajes, textos | `crates/core` | No |
+| Escribir, leer y recortar MP4 | `crates/mp4` | No |
+| Detectar juegos y conseguir carátulas | `crates/games` | Solo `win/` |
+| Captura, compresión, sonido y búfer | `crates/recorder` | Solo `win/` |
+| Ventana | `crates/ui` | Solo `player.rs` y `sys.rs` |
+| Ejecutable, bandeja, atajos y avisos | `crates/app` | Solo `win/` |
+
+Para Linux hay que escribir otra carpeta como `win/` en `recorder`, `games` y `app`. Lo demás ya compila allí.
+
+## Un ejecutable, varios procesos
+
+- **Central.** Siempre vivo. Bandeja, atajos, avisos y detección. No carga ninguna API gráfica.
+- **Grabador** (`--recorder`). Existe mientras hay un juego. Al cerrarlo, toda su memoria vuelve al sistema, incluida la de los controladores de vídeo.
+- **Ventana** (`--ui`). Existe mientras está abierta.
+- **Biblioteca** (`--library`). Busca juegos o prepara una carátula, y termina.
+
+Se hablan en JSON por líneas a través de la entrada y salida estándar (`core::protocol`). Solo el central escribe la configuración. Si un hijo falla, el central sigue.
+
+Las decisiones del central están en `app/src/brain.rs` y no llaman al sistema: entran hechos y salen encargos. Por eso se pueden probar sin abrir una ventana.
+
+## Detección
+
+Windows avisa al central cuando cambia la ventana en primer plano (`SetWinEventHook`). No hay sondeo. Con la ruta del programa se mira, por este orden:
+
+1. Los juegos que has añadido a mano.
+2. Lo instalado con cada tienda, leyendo los mismos archivos y claves que sus lanzadores.
+3. Una lista corta de juegos conocidos sin tienda.
+4. El motor, por los archivos que acompañan al ejecutable.
+
+No se inyecta código ni se lee memoria ajena.
+
+## Captura
+
+1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas.
+2. **Color.** El procesador de vídeo de D3D11 escala y pasa a NV12 dentro de la GPU.
+3. **Compresión.** El codificador por hardware de Media Foundation, en la GPU a la que está conectada la pantalla. En un portátil híbrido trabaja la integrada y la del juego queda libre.
+4. **Sonido.** WASAPI, solo del proceso del juego. El micrófono puede ir en otra pista.
+5. **Búfer.** Paquetes ya comprimidos en bloques de 1 MiB que se reutilizan. Si la duración elegida pide demasiada memoria, va a un archivo temporal.
+6. **Guardar.** Un MP4 propio, sin recodificar y con el índice delante, para que se pueda ver mientras se sube.
+
+Un solo hilo mueve el vídeo y despierta una vez por fotograma del clip, aunque el juego vaya a 240.
+
+## Aviso sobre el juego
+
+Una ventana pintada por software que no recibe clics ni foco. `SetWindowDisplayAffinity` la excluye de las capturas. En Windows 10 eso tiene dos condiciones que no están documentadas juntas: no sirve con `UpdateLayeredWindow`, y hay que fijar la opacidad antes de pedir la exclusión.
+
+## Diseño
+
+- El búfer es un círculo y el clip es una línea. El dial es un eclipse: la carátula es el sol, la luna la tapa al capturar y cada rayo de la corona es un segundo, tan largo como fuerte sonó. Al guardar, la corona se desenrolla y se convierte en la tira de sonido del clip.
+- El fondo toma el tono del juego. El negro puro queda para la luna y el vídeo.
+- La paleta sale de la carátula en `core/src/palette.rs` y se corrige hasta que el texto se lee bien sobre ella.
+- La letra es Bahnschrift, que viene con Windows y no se redistribuye.
+- Las animaciones responden a cambios. En reposo la ventana no repinta.
+
+## Datos
+
+En `%APPDATA%\Eklypse`: `settings.toml` y una carpeta por perfil con `profile.toml` y su imagen. Exportar un perfil es copiar su carpeta. Las carátulas y miniaturas van a `%LOCALAPPDATA%\Eklypse` y se pueden borrar. Si junto al ejecutable hay una carpeta `eklypse-data`, todo se guarda en ella y Eklypse es portátil. La variable `EKLYPSE_HOME` elige cualquier otra.
+
+Los archivos se pueden editar a mano, así que cada valor se lleva a un rango válido al leerlo.
+
+## Para desarrollar
+
+```powershell
+cargo test --workspace
+cargo run -- --demo                                   # la ventana con datos inventados
+cargo run -- --demo editor --shot editor.png          # una captura de una página
+cargo run --release -p eklypse-recorder --example banco # graba una ventana de prueba y comprueba el clip
+cargo run -p eklypse-core --example marca             # vuelve a dibujar el icono
+python scripts/licencias.py                           # al cambiar dependencias
+```
+
+`EKLYPSE_LOG=1` añade detalle al registro.
+
+## Publicación
+
+- Capturas solo con el modo de demostración.
+- Los ejecutables se compilan en GitHub Actions al subir una etiqueta `v*`, para que no lleven rutas de nadie. La versión queda en borrador hasta revisarla.

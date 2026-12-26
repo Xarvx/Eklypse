@@ -1,0 +1,59 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  windows:
+    name: Windows
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  linux:
+    # Todavía no captura en Linux, pero lo común tiene que seguir compilando.
+    name: Linux (solo compilar)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo check --workspace --locked
+
+  publicar:
+    name: Publicar la versión
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: windows
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --profile dist --locked
+      - name: Empaquetar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory Eklypse | Out-Null
+          Copy-Item target/dist/eklypse.exe, LICENSE, CREDITS.md, LICENSES-THIRD-PARTY.txt Eklypse
+          Compress-Archive Eklypse "Eklypse-$env:GITHUB_REF_NAME-windows-x64.zip"
+      - name: Crear la publicación
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $zip = "Eklypse-$env:GITHUB_REF_NAME-windows-x64.zip"
+          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
+          Set-Content "$zip.sha256" "$hash  $zip"
+          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --draft --generate-notes

@@ -1,0 +1,80 @@
+<p align="center"><img src="assets/eklypse.png" width="150" alt=""></p>
+<h1 align="center">Eklypse</h1>
+<p align="center">Guarda los últimos segundos de tu partida sin que el juego lo note.</p>
+<p align="center"><a href="README.en.md">English</a></p>
+
+![Inicio de Eklypse mientras se captura un juego](docs/capturas/inicio.png)
+
+Eklypse reconoce el juego que abres y va guardando en memoria los últimos segundos. Cuando pasa algo bueno, pulsas **Alt+F8** y ya tienes el clip. Está escrito en Rust para Windows 10 y 11.
+
+> Es una primera versión. Funciona de principio a fin, pero se ha probado en un solo equipo.
+
+## Qué hace
+
+- **Detecta los juegos solo.** Lee lo instalado con Steam, Epic, GOG, Xbox y otras tiendas, y reconoce los demás por su motor. También puedes añadirlos a mano.
+- **Se viste con cada juego.** Saca los colores de la carátula y tiñe la ventana con ellos. Si prefieres los tuyos, hay ocho parejas de colores fijos y puedes elegir cualquier otro.
+- **Clips y grabaciones largas.** De 5 segundos a 10 minutos hacia atrás, o grabación sin límite con **Alt+F7**.
+- **Voz aparte.** El sonido del juego se graba sin lo demás que suene en el equipo, y el micrófono puede ir en su propia pista.
+- **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo.
+- **Perfiles locales.** Cada uno guarda su calidad, atajos, aspecto y carpeta, y tiene un emblema que dibujas tú. Un juego puede activar el suyo al abrirse.
+- **Animaciones a tu gusto.** Se apagan por familias, se aceleran o siguen lo que diga Windows.
+- **Nada sale de tu equipo.** Sin cuentas ni telemetría. La única conexión posible es pedir a Steam las carátulas que falten, y se puede apagar.
+
+| | |
+| --- | --- |
+| ![Clips](docs/capturas/clips.png) | ![Editor](docs/capturas/editor.png) |
+| ![Juegos](docs/capturas/juegos.png) | ![Perfiles](docs/capturas/perfiles.png) |
+
+Los juegos de las imágenes no existen: son del modo de demostración (`eklypse --demo`).
+
+## Cuánto consume
+
+Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando 1080p a 60 con clips de 30 segundos. El porcentaje es sobre todo el procesador.
+
+| | Memoria | Procesador |
+| --- | --- | --- |
+| Esperando un juego | 6 MB | 0,0 % |
+| Capturando | 6 + 114 MB | 2,1 % |
+| Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
+
+Son cifras de un solo equipo con una ventana de prueba, no de un juego real. En los 114 MB van los 30 segundos de vídeo y lo que pide el controlador de la gráfica; con imágenes más movidas el vídeo ocupa más, unos 55 MB en calidad media. El ejecutable pesa 9 MB y no necesita instalar nada más.
+
+## Cómo lo consigue
+
+- **La tarjeta gráfica hace el trabajo.** Captura, conversión de color y compresión ocurren en la GPU, con el codificador de vídeo que ya trae.
+- **Cada cosa vive lo justo.** El proceso residente no carga nada gráfico. El que graba nace con el juego y muere con él, y la ventana solo existe mientras la miras.
+- **Espera en vez de preguntar.** Windows avisa cuando cambia la ventana activa; no hay un bucle mirando procesos.
+- **Guardar es copiar.** Los segundos ya están comprimidos en memoria, así que un clip se escribe al instante.
+- **No toca los juegos.** No inyecta código ni lee su memoria.
+
+Los detalles están en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
+
+## Instalar
+
+Descarga el zip de [Releases](https://github.com/Xarvx/Eklypse/releases), descomprímelo donde quieras y abre `eklypse.exe`. Se queda junto al reloj.
+
+Todavía no va firmado, así que Windows puede avisar la primera vez. Si aún no hay ninguna versión publicada, puedes compilarlo.
+
+### Compilar
+
+Hacen falta [Rust](https://rustup.rs) y las herramientas de C++ de Visual Studio.
+
+```powershell
+git clone https://github.com/Xarvx/Eklypse
+cd Eklypse
+cargo build --profile dist
+.\target\dist\eklypse.exe
+```
+
+## Límites conocidos
+
+- En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas.
+- Hace falta un codificador de vídeo por hardware. Lo tienen casi todas las gráficas de la última década.
+- Para ver clips HEVC dentro de Eklypse, Windows necesita su extensión de vídeo HEVC.
+- Linux está previsto, pero aún no captura.
+
+## Créditos y licencia
+
+Creado por **iXarvox, con ayuda de Claude**. Las bibliotecas y recursos utilizados están en [CREDITS.md](CREDITS.md).
+
+Licencia [MIT](LICENSE).

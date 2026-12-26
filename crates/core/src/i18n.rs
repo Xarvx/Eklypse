@@ -1,0 +1,464 @@
+//! Textos en español e inglés.
+//!
+//! Son constantes dentro del ejecutable: sin archivos que cargar, y si falta una
+//! traducción no compila.
+
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Lang {
+    #[default]
+    Es,
+    En,
+}
+
+static CURRENT: AtomicU8 = AtomicU8::new(0);
+
+impl Lang {
+    pub fn current() -> Self {
+        if CURRENT.load(Ordering::Relaxed) == 1 { Self::En } else { Self::Es }
+    }
+
+    pub fn set(self) {
+        CURRENT.store(self as u8, Ordering::Relaxed);
+    }
+
+    /// A partir de un código como `es-MX` o `en_US.UTF-8`.
+    pub fn from_locale(locale: &str) -> Self {
+        let base = locale.split(['-', '_', '.']).next().unwrap_or_default();
+        // El español también cubre idiomas cercanos mejor que el inglés.
+        if ["es", "ca", "gl", "eu"].iter().any(|l| base.eq_ignore_ascii_case(l)) {
+            Self::Es
+        } else {
+            Self::En
+        }
+    }
+}
+
+macro_rules! texts {
+    ($($key:ident = $es:literal, $en:literal;)*) => {
+        /// Clave de un texto de la interfaz.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum T { $($key),* }
+
+        impl T {
+            pub const fn get(self, lang: Lang) -> &'static str {
+                match lang {
+                    Lang::Es => match self { $(Self::$key => $es),* },
+                    Lang::En => match self { $(Self::$key => $en),* },
+                }
+            }
+
+            #[cfg(test)]
+            const ALL: &'static [Self] = &[$(Self::$key),*];
+        }
+    };
+}
+
+impl T {
+    /// Texto en el idioma activo.
+    pub fn s(self) -> &'static str {
+        self.get(Lang::current())
+    }
+
+    /// Texto con huecos `{}` rellenados en orden.
+    pub fn with(self, values: &[&dyn std::fmt::Display]) -> String {
+        use std::fmt::Write;
+        let mut parts = self.s().split("{}");
+        let mut out = parts.next().unwrap_or_default().to_owned();
+        for (part, value) in parts.zip(values) {
+            let _ = write!(out, "{value}{part}");
+        }
+        out
+    }
+}
+
+texts! {
+    Today = "Hoy", "Today";
+    Yesterday = "Ayer", "Yesterday";
+    MonthsShort = "ene feb mar abr may jun jul ago sep oct nov dic",
+        "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
+
+    // Bandeja del sistema y avisos sobre el juego.
+    TrayOpen = "Abrir Eklypse", "Open Eklypse";
+    TraySave = "Guardar clip", "Save clip";
+    TrayPause = "Pausar", "Pause";
+    TrayResume = "Reanudar", "Resume";
+    TrayRecord = "Empezar a grabar", "Start recording";
+    TrayRecordStop = "Terminar la grabación", "Stop recording";
+    TrayQuit = "Salir", "Quit";
+    TipIdle = "Eklypse: esperando un juego", "Eklypse: waiting for a game";
+    TipCapturing = "Eklypse: capturando {}", "Eklypse: capturing {}";
+    TipPaused = "Eklypse: en pausa", "Eklypse: paused";
+    AlertReady = "Capturando", "Capturing";
+    AlertReadyHint = "{} guarda los últimos {}", "{} saves the last {}";
+    AlertSaved = "Clip guardado", "Clip saved";
+    AlertRecorded = "Grabación guardada", "Recording saved";
+    AlertClipOf = "{} de {}", "{} of {}";
+    AlertPaused = "Captura en pausa", "Capture paused";
+    AlertResumed = "Captura reanudada", "Capture resumed";
+    AlertRecording = "Grabando", "Recording";
+    AlertPreview = "Así se verá el aviso", "This is what the alert looks like";
+    AlertPreviewHint = "No aparece en los clips", "It never shows up in clips";
+
+    // Problemas.
+    ProblemNoEncoder = "La tarjeta gráfica no puede codificar vídeo",
+        "The graphics card can't encode video";
+    ProblemNoEncoderHint = "Actualiza su controlador o cambia el formato a H.264",
+        "Update its driver or switch the format to H.264";
+    ProblemDenied = "Windows no deja capturar este juego", "Windows won't let us capture this game";
+    ProblemDeniedHint = "Prueba el modo ventana sin bordes", "Try borderless window mode";
+    ProblemDisk = "No queda espacio en el disco", "The disk is full";
+    ProblemDiskHint = "Libera espacio o elige otra carpeta", "Free some space or pick another folder";
+    ProblemFolder = "No se puede escribir en la carpeta de clips", "Can't write to the clips folder";
+    ProblemFolderHint = "Elige otra en Ajustes", "Pick another one in Settings";
+    ProblemNothing = "Todavía no hay nada que guardar", "There's nothing to save yet";
+    ProblemNothingHint = "Abre un juego y espera unos segundos",
+        "Open a game and wait a few seconds";
+    ProblemHotkey = "Otro programa ya usa ese atajo", "Another program already uses that shortcut";
+    ProblemHotkeyHint = "Elige otro en Ajustes", "Pick another one in Settings";
+    ProblemSupport = "La captura aún no funciona en este sistema",
+        "Capture doesn't work on this system yet";
+    ProblemSupportHint = "De momento solo está lista en Windows", "For now it's only ready on Windows";
+    ProblemUnexpected = "Algo ha fallado al capturar", "Something went wrong while capturing";
+    ProblemUnexpectedHint = "Los detalles están en el registro", "The details are in the log";
+
+    // Palabras sueltas.
+    Yes = "Sí", "Yes";
+    No = "No", "No";
+    Auto = "Automático", "Automatic";
+    Close = "Cerrar", "Close";
+    Dismiss = "Entendido", "Got it";
+    Advanced = "Para afinar", "Fine tuning";
+    Images = "Imágenes", "Images";
+    Programs = "Programas", "Programs";
+
+    // Barra de título.
+    NavHome = "Inicio", "Home";
+    NavClips = "Clips", "Clips";
+    NavGames = "Juegos", "Games";
+    NavSettings = "Ajustes", "Settings";
+    ProfilesManage = "Ver los perfiles", "Manage profiles";
+    Credits = "Créditos", "Credits";
+
+    // Inicio.
+    HomeWaiting = "Esperando un juego", "Waiting for a game";
+    HomeWaitingHint = "La captura empieza sola en cuanto abras uno",
+        "Capture starts on its own as soon as you open one";
+    HomeAddGame = "Ver los juegos detectados", "See detected games";
+    HomeReady = "listos para guardar", "ready to save";
+    HomeRecent = "Últimos clips", "Latest clips";
+    HomeAll = "Ver todos", "See all";
+    HomeEmpty = "Cuando pase algo bueno, pulsa {} y aparecerá aquí",
+        "When something good happens, press {} and it will show up here";
+    HomeEmptyNoKey = "Elige un atajo en Ajustes para guardar tu primer clip",
+        "Pick a shortcut in Settings to save your first clip";
+    StateCapturing = "Capturando. Se guardan siempre los últimos {}",
+        "Capturing. The last {} are always kept";
+    StateStarting = "Preparando la captura", "Getting capture ready";
+    StatePaused = "En pausa. No se está capturando nada", "Paused. Nothing is being captured";
+    StateAway = "El juego está en segundo plano. La captura sigue al volver",
+        "The game is in the background. Capture resumes when you return";
+    StateRecording = "Grabando desde hace {}", "Recording for {}";
+    VideoLine = "{}×{} a {} fps en {}, {}", "{}×{} at {} fps in {}, {}";
+    VideoInMemory = "{} de memoria", "{} of memory";
+    VideoOnDisk = "{} en disco", "{} on disk";
+    VideoDropped = "Imágenes perdidas: {}", "Dropped frames: {}";
+
+    // Clips.
+    ClipsAll = "Todos", "All";
+    ClipsFavorites = "Favoritos", "Favorites";
+    ClipsEveryGame = "Todos los juegos", "All games";
+    ClipsFolder = "Abrir la carpeta", "Open folder";
+    ClipsNoFolder = "La carpeta todavía no existe", "The folder doesn't exist yet";
+    ClipsNoFolderHint = "Se creará con el primer clip", "It's created with your first clip";
+    ClipsCount = "{} clips, {}", "{} clips, {}";
+    ClipsCountOne = "{} clip, {}", "{} clip, {}";
+    ClipsEmpty = "Aún no hay clips", "No clips yet";
+    ClipsNoMatch = "Ningún clip coincide", "No clips match";
+    ClipsNoMatchHint = "Prueba con otro juego o mira todos", "Try another game or see them all";
+    ClipStar = "Favorito", "Favorite";
+    ClipCopy = "Copiar para pegarlo en un chat", "Copy to paste in a chat";
+    ClipReveal = "Ver en la carpeta", "Show in folder";
+    ClipTrash = "Mover a la papelera", "Move to recycle bin";
+    ClipCopied = "Clip copiado", "Clip copied";
+    ClipCopiedHint = "Pégalo donde quieras con Ctrl+V", "Paste it anywhere with Ctrl+V";
+    ClipCopyFailed = "No se pudo copiar el clip", "Couldn't copy the clip";
+    ClipTrashFailed = "No se pudo mover a la papelera", "Couldn't move it to the recycle bin";
+
+    // Editor.
+    EditorBack = "Volver", "Back";
+    EditorPlayTip = "Reproducir o pausar (espacio)", "Play or pause (space)";
+    EditorHint = "Arrastra los extremos para recortar", "Drag the ends to trim";
+    EditorKeeps = "Quedan {} s", "{} s left";
+    EditorCut = "Guardar recorte", "Save trim";
+    EditorCutting = "Guardando", "Saving";
+    EditorSuffix = "recorte", "trim";
+    EditorSaved = "Recorte guardado", "Trim saved";
+    EditorSavedHint = "El clip original sigue en su sitio", "The original clip is still there";
+    EditorFailed = "No se pudo recortar", "Couldn't trim the clip";
+    EditorRenameFailed = "No se pudo cambiar el nombre", "Couldn't rename the clip";
+    EditorFacts = "{}, {}×{}, {}", "{}, {}×{}, {}";
+    EditorNoHevc = "Windows necesita su extensión de vídeo HEVC para verlo aquí. Recortar sí funciona.",
+        "Windows needs its HEVC video extension to play it here. Trimming still works.";
+    EditorNoPlay = "Este clip no se puede reproducir aquí. Recortar sí funciona.",
+        "This clip can't be played here. Trimming still works.";
+    EditorOutside = "Abrir con otro programa", "Open with another program";
+
+    // Juegos.
+    GamesSearch = "Buscar un juego", "Search games";
+    GamesAdd = "Añadir un juego", "Add a game";
+    GamesRescan = "Volver a buscar", "Scan again";
+    GamesEmpty = "No se ha encontrado ningún juego", "No games found";
+    GamesEmptyHint = "Abre uno y se reconocerá solo, o añádelo a mano",
+        "Open one and it will be recognized, or add it yourself";
+    GamesNoMatch = "Ningún juego se llama así", "No game has that name";
+    GamesNoMatchHint = "Prueba con menos letras", "Try fewer letters";
+    GameName = "Nombre", "Name";
+    GameCapture = "Capturar al abrirlo", "Capture when it opens";
+    GameAsProfile = "Como el perfil", "Same as profile";
+    GameLength = "Duración del clip", "Clip length";
+    GameLengthProfile = "La del perfil ({})", "Same as profile ({})";
+    GameProfile = "Perfil que se activa", "Profile to switch to";
+    GameProfileNone = "Seguir con el que haya", "Keep the current one";
+    GameLook = "Carátula y colores", "Cover and colors";
+    GameCover = "Elegir carátula", "Choose cover";
+    GameLookReset = "Volver a los originales", "Back to the original";
+    GameCoverFailed = "No se pudo usar esa imagen", "Couldn't use that image";
+    GameCoverFailedHint = "Prueba con un JPG, PNG o WebP", "Try a JPG, PNG or WebP";
+    GameRemove = "Quitar de la lista", "Remove from list";
+
+    // Perfiles.
+    ProfileMain = "Principal", "Main";
+    ProfileNameless = "Sin nombre", "Unnamed";
+    ProfileInUse = "En uso", "In use";
+    ProfileFacts = "Clips de {} a {} fps", "{} clips at {} fps";
+    ProfileNew = "Nuevo perfil", "New profile";
+    ProfileNewName = "Perfil nuevo", "New profile";
+    ProfileCopyName = "{} (copia)", "{} (copy)";
+    ProfileName = "Nombre del perfil", "Profile name";
+    ProfileUse = "Usar este perfil", "Use this profile";
+    ProfileTune = "Cambiar sus ajustes", "Change its settings";
+    ProfileDuplicate = "Duplicar", "Duplicate";
+    ProfileDelete = "Eliminar", "Delete";
+    ProfileDeleteSure = "Pulsa otra vez para eliminarlo", "Press again to delete it";
+    Emblem = "Emblema", "Emblem";
+    EmblemDrag = "Arrastra la luna", "Drag the moon";
+    EmblemColor = "Color", "Color";
+    EmblemRays = "Rayos", "Rays";
+    EmblemRaysHint = "Con cero queda solo el eclipse", "At zero only the eclipse is left";
+    EmblemMoon = "Luna", "Moon";
+    EmblemMoonHint = "También puedes arrastrarla en el dibujo", "You can also drag it on the drawing";
+    EmblemImage = "Usar una imagen", "Use an image";
+    EmblemImageHint = "Se recorta en círculo y se queda en este equipo",
+        "It's cropped to a circle and stays on this computer";
+    EmblemPick = "Elegir imagen", "Choose image";
+
+    // Ajustes.
+    TabCapture = "Captura", "Capture";
+    TabSound = "Sonido", "Sound";
+    TabKeys = "Atajos", "Shortcuts";
+    TabAlerts = "Avisos", "Alerts";
+    TabLook = "Aspecto", "Look";
+    TabMotion = "Movimiento", "Motion";
+    TabStorage = "Guardado", "Saving";
+    TabGeneral = "General", "General";
+    SettingsOfProfile = "Estos ajustes son del perfil {}", "These settings belong to {}";
+    SettingsOther = "Elegir otro", "Choose another";
+
+    CapLength = "Duración del clip", "Clip length";
+    CapLengthHint = "Lo que se guarda hacia atrás al pulsar el atajo",
+        "How far back the shortcut saves";
+    CapAuto = "Empezar al abrir un juego", "Start when a game opens";
+    CapAutoHint = "Si lo apagas, tendrás que reanudar la captura cada vez",
+        "When off, you'll need to resume capture each time";
+    CapQuality = "Calidad", "Quality";
+    CapQualityHint = "Más calidad ocupa más memoria, no gasta más procesador",
+        "Higher quality takes more memory, not more CPU";
+    QualityLight = "Ligera", "Light";
+    QualityBalanced = "Media", "Medium";
+    QualityHigh = "Alta", "High";
+    QualityCustom = "A medida", "Custom";
+    CapBitrate = "Caudal", "Bitrate";
+    CapSize = "Tamaño", "Size";
+    CapSizeHint = "Nunca se amplía la imagen del juego", "The game's image is never upscaled";
+    SizeSource = "El del juego", "Same as game";
+    CapFps = "Imágenes por segundo", "Frames per second";
+    CapBuffer = "Dónde esperan los últimos segundos", "Where the last seconds wait";
+    CapCostMemory = "Unos {} de memoria a {}×{}", "About {} of memory at {}×{}";
+    CapCostDisk = "Unos {} de disco a {}×{}", "About {} of disk at {}×{}";
+    BufferMemory = "Memoria", "Memory";
+    BufferDisk = "Disco", "Disk";
+    CapCodec = "Formato", "Format";
+    CapCodecHint = "HEVC ocupa un tercio menos, pero hay programas que no lo abren",
+        "HEVC takes a third less space, but some programs can't open it";
+    CapTiming = "Ritmo", "Pacing";
+    CapTimingHint = "Ahorrando, las imágenes repetidas no se graban. Algún editor lo lleva mal",
+        "Saving skips repeated frames. Some editors dislike it";
+    TimingFixed = "Fijo", "Fixed";
+    TimingSaving = "Ahorrando", "Saving";
+    CapMethod = "Qué se captura", "What is captured";
+    CapMethodHint = "Cambia a pantalla si un juego sale en negro",
+        "Switch to screen if a game comes out black";
+    MethodScreen = "Pantalla", "Screen";
+    MethodWindow = "Ventana", "Window";
+    CapCursor = "Mostrar el cursor", "Show the cursor";
+
+    SoundGame = "Sonido del equipo", "Computer sound";
+    SoundGameHint = "Con solo el juego no se cuelan llamadas ni música",
+        "With game only, calls and music stay out";
+    SoundOnlyGame = "Solo el juego", "Game only";
+    SoundEverything = "Todo", "Everything";
+    SoundNone = "Nada", "None";
+    SoundGameVolume = "Volumen del juego", "Game volume";
+    SoundMic = "Grabar el micrófono", "Record the microphone";
+    SoundMicHint = "Solo se escucha mientras hay captura", "It only listens while capturing";
+    SoundMicDevice = "Micrófono", "Microphone";
+    SoundMicDefault = "El predeterminado de Windows", "Windows default";
+    SoundMicMissing = "No está conectado", "Not connected";
+    SoundMicVolume = "Volumen del micrófono", "Microphone volume";
+    SoundSplit = "Voz en su propia pista", "Voice on its own track";
+    SoundSplitHint = "Para bajarla o quitarla al editar", "So you can lower or remove it when editing";
+    SoundQuality = "Calidad del sonido", "Sound quality";
+
+    KeySaveHint = "Funciona aunque el juego esté a pantalla completa",
+        "Works even when the game is full screen";
+    KeyRecord = "Empezar o terminar una grabación", "Start or stop a recording";
+    KeyRecordHint = "Para partidas enteras, sin límite de tiempo", "For whole matches, with no time limit";
+    KeyPause = "Pausar o reanudar", "Pause or resume";
+    KeyPauseHint = "En pausa no se captura nada", "Nothing is captured while paused";
+    KeyOpenHint = "Trae esta ventana al frente", "Brings this window to the front";
+    KeyPress = "Pulsa las teclas", "Press the keys";
+    KeyNone = "Sin atajo", "No shortcut";
+    KeyClear = "Quitar", "Clear";
+    KeyUnsafe = "Añade Ctrl, Alt o usa una tecla F: esa sola no podrías escribirla",
+        "Add Ctrl, Alt or use an F key: you couldn't type that one anymore";
+
+    AlertOverlay = "Aviso sobre el juego", "Alert over the game";
+    AlertOverlayHint = "Aparece unos segundos y nunca sale en los clips",
+        "Shows for a few seconds and never appears in clips";
+    AlertCorner = "Esquina", "Corner";
+    CornerTopLeft = "Arriba a la izquierda", "Top left";
+    CornerTopRight = "Arriba a la derecha", "Top right";
+    CornerBottomLeft = "Abajo a la izquierda", "Bottom left";
+    CornerBottomRight = "Abajo a la derecha", "Bottom right";
+    AlertSound = "Sonido al guardar", "Sound when saving";
+    AlertSoundHint = "Dos notas suaves", "Two soft notes";
+    AlertVolume = "Volumen", "Volume";
+    AlertTry = "Probar el aviso", "Try the alert";
+
+    LookColor = "Colores", "Colors";
+    LookCover = "De la carátula", "From the cover";
+    LookFixed = "Fijos", "Fixed";
+    LookSystem = "De Windows", "From Windows";
+    LookCoverHint = "La ventana toma los colores de cada juego", "The window takes on each game's colors";
+    LookFixedHint = "Siempre los mismos, juegues a lo que juegues",
+        "Always the same, whatever you play";
+    LookSystemHint = "El color de énfasis que tengas en Windows", "Your Windows accent color";
+    LookGround = "Fondo", "Background";
+    LookAccent = "Acento", "Accent";
+    LookBase = "Luz", "Light";
+    LookBaseHint = "El negro puro apaga los píxeles en pantallas OLED",
+        "Pure black turns pixels off on OLED screens";
+    BaseDusk = "Crepúsculo", "Dusk";
+    BaseBlack = "Negro", "Black";
+    BaseDay = "Día", "Day";
+    LookTint = "Cuánto se tiñe el fondo", "Background tint";
+    LookTintHint = "A cero queda gris neutro", "At zero it stays neutral gray";
+    LookScale = "Tamaño de la interfaz", "Interface size";
+
+    MotionOn = "Animaciones", "Animations";
+    MotionOnHint = "Sin ellas todo cambia al instante", "Without them everything changes instantly";
+    MotionInterface = "Botones y páginas", "Buttons and pages";
+    MotionInterfaceHint = "Transiciones cortas al pasar y al pulsar",
+        "Short transitions on hover and press";
+    MotionEclipse = "Eclipse", "Eclipse";
+    MotionEclipseHint = "La luna que se mueve y la corona que se desenrolla al guardar",
+        "The moving moon and the corona unrolling when you save";
+    MotionColor = "Cambio de colores", "Color changes";
+    MotionColorHint = "Fundido al pasar de un juego a otro", "Fades from one game to the next";
+    MotionSpeed = "Velocidad", "Speed";
+    MotionSystem = "Hacer caso a Windows", "Follow Windows";
+    MotionSystemHint = "Se apagan si Windows tiene las animaciones desactivadas",
+        "They turn off when Windows has animations disabled";
+    MotionSystemOff = "Windows tiene las animaciones desactivadas, así que ahora no se ven",
+        "Windows has animations disabled, so they are off right now";
+
+    StoreFolder = "Carpeta de los clips", "Clips folder";
+    StoreChoose = "Cambiar", "Change";
+    StoreReset = "Volver a Vídeos", "Back to Videos";
+    StoreByGame = "Una carpeta por juego", "One folder per game";
+    StoreByGameHint = "Se crea al guardar el primer clip de cada uno",
+        "Created with the first clip of each game";
+    StoreName = "Nombre de los archivos", "File names";
+    StoreNameHint = "Puedes usar {game}, {date}, {time} y {profile}",
+        "You can use {game}, {date}, {time} and {profile}";
+    StoreExampleGame = "Mi juego", "My game";
+
+    GenLanguage = "Idioma", "Language";
+    GenLanguageAuto = "El de Windows", "Same as Windows";
+    GenAutostart = "Arrancar con Windows", "Start with Windows";
+    GenAutostartHint = "Se queda junto al reloj, sin abrir la ventana",
+        "It stays by the clock without opening the window";
+    GenCovers = "Buscar carátulas en internet", "Look for covers online";
+    GenCoversHint = "Se piden a Steam solo las que no estén ya en el equipo",
+        "Only the ones missing on this computer are requested from Steam";
+    GenFiles = "Archivos de Eklypse", "Eklypse files";
+    GenFilesHint = "Perfiles y ajustes en texto. Copiar la carpeta de un perfil es exportarlo",
+        "Profiles and settings as text. Copying a profile's folder exports it";
+    GenFilesOpen = "Abrir", "Open";
+    GenLog = "Registro", "Log";
+    GenLogHint = "Se queda en este equipo. Ábrelo si algo falla",
+        "It stays on this computer. Open it if something fails";
+    GenLogOpen = "Abrir", "Open";
+    GenQuit = "Salir del todo", "Quit completely";
+    GenQuitHint = "Cerrar esta ventana no detiene la captura",
+        "Closing this window doesn't stop capture";
+
+    // Créditos.
+    CreditsBy = "Creado por iXarvox, con ayuda de Claude", "Created by iXarvox, with help from Claude";
+    CreditsVersion = "Versión {}, licencia MIT", "Version {}, MIT license";
+    CreditsSource = "Código fuente", "Source code";
+    CreditsLicenses = "Licencias completas", "Full licenses";
+    CreditsPieces = "Hecho con", "Made with";
+    CreditsRest = "Y Rust, además de las piezas en las que se apoyan. La lista entera va con el código.",
+        "And Rust, plus the crates these rely on. The full list ships with the code.";
+    CreditsAssets = "Letra e imágenes", "Type and images";
+    CreditsFont = "Bahnschrift y Segoe UI, de Microsoft, son las que ya trae Windows.",
+        "Bahnschrift and Segoe UI, by Microsoft, are the ones that ship with Windows.";
+    CreditsCovers = "Las carátulas pertenecen a sus autores. El logotipo es de Eklypse.",
+        "Covers belong to their authors. The logo is Eklypse's own.";
+    UseWindow = "La ventana", "The window";
+    UseWindows = "Captura, vídeo y sonido", "Capture, video and sound";
+    UseImages = "Carátulas y miniaturas", "Covers and thumbnails";
+    UseDialogs = "Elegir archivos", "File pickers";
+    UseData = "Ajustes y mensajes", "Settings and messages";
+    UseDates = "Fechas", "Dates";
+    UseFolders = "Carpetas del sistema", "System folders";
+    UseErrors = "Registro y errores", "Log and errors";
+    UseIcon = "Icono del programa", "Program icon";
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn los_huecos_coinciden_en_los_dos_idiomas() {
+        for key in T::ALL {
+            let (es, en) = (key.get(Lang::Es), key.get(Lang::En));
+            assert!(!es.is_empty() && !en.is_empty(), "{key:?}");
+            assert_eq!(es.matches("{}").count(), en.matches("{}").count(), "{key:?}");
+        }
+        assert_eq!(T::MonthsShort.get(Lang::Es).split(' ').count(), 12);
+        assert_eq!(T::MonthsShort.get(Lang::En).split(' ').count(), 12);
+    }
+
+    #[test]
+    fn idioma_segun_el_sistema() {
+        assert_eq!(Lang::from_locale("es-MX"), Lang::Es);
+        assert_eq!(Lang::from_locale("en_US.UTF-8"), Lang::En);
+        assert_eq!(Lang::from_locale("ja-JP"), Lang::En);
+        assert_eq!(Lang::from_locale(""), Lang::En);
+    }
+}

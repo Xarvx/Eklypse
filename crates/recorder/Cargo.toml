@@ -1,0 +1,23 @@
+[package]
+name = "eklypse-recorder"
+description = "Captura, codificación por hardware y búfer de repetición"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+chrono.workspace = true
+eklypse-core.workspace = true
+eklypse-mp4.workspace = true
+log.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
+windows.workspace = true
+
+[lints]
+workspace = true

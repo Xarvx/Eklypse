@@ -1,0 +1,33 @@
+[package]
+name = "eklypse-ui"
+description = "La ventana de Eklypse"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+eframe.workspace = true
+egui.workspace = true
+eklypse-core.workspace = true
+eklypse-games.workspace = true
+eklypse-mp4.workspace = true
+image.workspace = true
+log.workspace = true
+rfd.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-core.workspace = true
+windows.workspace = true
+winit.workspace = true
+
+[target.'cfg(not(windows))'.dependencies]
+egui = { workspace = true, features = ["default_fonts"] }
+
+[lints]
+workspace = true

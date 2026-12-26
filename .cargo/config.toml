@@ -1,0 +1,4 @@
+# El ejecutable lleva dentro el runtime de C: no pide instalar nada aparte.
+# x86-64-v2 (SSE4.2) lo tiene cualquier procesador capaz de mover Windows 10.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static", "-C", "target-cpu=x86-64-v2"]

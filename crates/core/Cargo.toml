@@ -1,0 +1,22 @@
+[package]
+name = "eklypse-core"
+description = "Núcleo portable de Eklypse: perfiles, temas, juegos y protocolo entre procesos"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[dependencies]
+chrono.workspace = true
+dirs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+image.workspace = true
+
+[lints]
+workspace = true

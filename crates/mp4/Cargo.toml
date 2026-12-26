@@ -1,0 +1,12 @@
+[package]
+name = "eklypse-mp4"
+description = "Escritura, lectura y recorte de MP4 sin recodificar"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
