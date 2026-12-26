@@ -788,9 +788,10 @@ mod tests {
             let at = heard(12_000, 0, delay);
             assert!((at - 12_000.0 - delay as f64).abs() < 30.0, "retardo {delay}: {at}");
         }
-        // Si esto deja de cumplirse, Windows ya entiende los inicios ocultos y
-        // los clips podrían empezar en el fotograma exacto.
+        // Windows 10 no hace caso a un inicio oculto y las versiones recientes sí.
+        // Como el mismo clip sonaría distinto en cada una, Eklypse no los usa.
         let at = heard(12_000, 3000, 0);
-        assert!((at - 15_000.0).abs() < 30.0, "{at}");
+        let (ignored, honored) = (at - 15_000.0, at - 9000.0);
+        assert!(ignored.abs() < 30.0 || honored.abs() < 30.0, "{at}");
     }
 }
