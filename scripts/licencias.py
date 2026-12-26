@@ -17,28 +17,24 @@ NAMES = re.compile(r"^(licen[sc]e|copying|copyright|notice|unlicense)", re.I)
 START, END = "<!-- tabla -->", "<!-- fin de la tabla -->"
 
 
+def cargo(*args):
+    out = subprocess.run(
+        ["cargo", *args], cwd=ROOT, check=True, capture_output=True, encoding="utf-8")
+    return out.stdout
+
+
 def packages():
     """Los paquetes que se enlazan, sin los de compilar ni los de probar."""
-    out = subprocess.run(
-        ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", TARGET],
-        cwd=ROOT, check=True, capture_output=True, encoding="utf-8",
-    )
-    data = json.loads(out.stdout)
-    nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    byid = {p["id"]: p for p in data["packages"]}
-    macros = {i for i, p in byid.items() if any("proc-macro" in t["kind"] for t in p["targets"])}
-    todo = [i for i in data["workspace_members"] if byid[i]["name"] == "eklypse"]
-    seen = set()
-    while todo:
-        current = todo.pop()
-        if current in seen or current in macros:
-            continue
-        seen.add(current)
-        todo += [
-            d["pkg"] for d in nodes[current]["deps"]
-            if any(k["kind"] is None for k in d["dep_kinds"])
-        ]
-    found = [byid[i] for i in seen if byid[i]["source"]]
+    # `tree` sabe qué funciones se activan en Windows; `metadata`, todo lo demás.
+    tree = cargo(
+        "tree", "-p", "eklypse", "--locked", "--target", TARGET,
+        "--edges", "normal,no-proc-macro", "--prefix", "none", "--format", "{p}")
+    linked = set(re.findall(r"^(\S+) v(\S+)", tree, re.M))
+    data = json.loads(
+        cargo("metadata", "--format-version=1", "--locked", "--filter-platform", TARGET))
+    found = [
+        p for p in data["packages"] if p["source"] and (p["name"], p["version"]) in linked
+    ]
     return sorted(found, key=lambda p: (p["name"], p["version"]))
 
 
