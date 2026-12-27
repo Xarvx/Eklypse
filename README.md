@@ -14,7 +14,9 @@ Eklypse reconoce el juego que abres y va guardando en memoria los últimos segun
 - **Detecta los juegos solo.** Lee lo instalado con Steam, Epic, GOG, Xbox y otras tiendas, y reconoce los demás por su motor. También puedes añadirlos a mano.
 - **Se viste con cada juego.** Saca los colores de la carátula y tiñe la ventana con ellos. Si prefieres los tuyos, hay ocho parejas de colores fijos y puedes elegir cualquier otro.
 - **Clips y grabaciones largas.** De 5 segundos a 10 minutos hacia atrás, o grabación sin límite con **Alt+F7**.
-- **Tú eliges qué se oye.** El juego, tu voz y los programas que quieras, como el de las llamadas o el de la música, cada uno con su volumen. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
+- **Tus controles en el vídeo.** El teclado, el ratón o el mando, dibujados en una esquina y encendiéndose según los usas. Si quieres, cada vez se guarda también el mismo clip sin ellos.
+- **Tú eliges qué se oye.** El juego, tu voz y cada programa, como el de las llamadas o el de la música, con su interruptor y su volumen. Lo encendido se oye y lo apagado no, aunque esté sonando. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
+- **El juego o todo el escritorio.** Para grabar otra cosa, cambia a la pantalla entera. Al cerrar Eklypse vuelve a los juegos, salvo que le pidas que se quede así.
 - **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo.
 - **Perfiles locales.** Cada uno guarda su calidad, atajos, aspecto y carpeta, y tiene un emblema que dibujas tú. Un juego puede activar el suyo al abrirse.
 - **Animaciones a tu gusto.** Se apagan por familias, se aceleran o siguen lo que diga Windows.
@@ -24,6 +26,7 @@ Eklypse reconoce el juego que abres y va guardando en memoria los últimos segun
 | --- | --- |
 | ![Clips](docs/capturas/clips.png) | ![Editor](docs/capturas/editor.png) |
 | ![Juegos](docs/capturas/juegos.png) | ![Perfiles](docs/capturas/perfiles.png) |
+| ![Controles en el clip](docs/capturas/controles.png) | ![Grabando el escritorio](docs/capturas/escritorio.png) |
 | ![Ajustes de sonido](docs/capturas/sonido.png) | ![Ajustes de aspecto](docs/capturas/ajustes.png) |
 
 Los juegos de las imágenes no existen: son del modo de demostración (`eklypse --demo`).
@@ -39,7 +42,7 @@ Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando un j
 | Con el juego en segundo plano | igual | 0,0 % |
 | Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
 
-Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. El ejecutable pesa 8 MB y no necesita instalar nada más.
+Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. Dibujar los controles apenas las cambia. Guardar cada clip con y sin ellos sí: son dos vídeos a la vez, así que esos 55 MB pasan a 110 y el procesador trabaja alrededor de la mitad más. El ejecutable pesa 8 MB y no necesita instalar nada más.
 
 ## Cómo lo consigue
 
@@ -70,7 +73,10 @@ cargo build --profile dist
 
 ## Límites conocidos
 
-- En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas.
+- En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas. Si es lo que buscas, elige todo el escritorio.
+- Del escritorio se graba la pantalla principal. Las demás no salen.
+- Los controles se encienden también con lo que escribas dentro del juego, como en el chat. No salen los de un juego abierto como administrador, porque Windows no se los cuenta a los demás programas.
+- El mando tiene que ser compatible con el de Xbox. Uno de PlayStation solo sale si un programa como DS4Windows lo hace pasar por uno.
 - Elegir programas sueltos necesita la versión 2004 de Windows 10 o una posterior. En las anteriores se graba todo lo que suene.
 - Windows no deja escuchar por separado las llamadas, así que Eklypse las saca de lo que suena por tus altavoces. Tarda alrededor de un segundo en darse cuenta de que ha empezado una. Si hay dos a la vez por los mismos altavoces, se oyen las dos; y si esos altavoces no van a 48 kHz, todo lo que salga por ellos.
 - Si un juego trae su propio chat de voz, puede no oírse en el clip por la misma razón.

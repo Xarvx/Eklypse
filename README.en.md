@@ -14,7 +14,9 @@ Eklypse recognizes the game you open and keeps its last seconds in memory. When 
 - **Finds games on its own.** It reads what you installed with Steam, Epic, GOG, Xbox and other stores, and recognizes the rest by their engine. You can also add them yourself.
 - **Dresses up as each game.** It takes the colors from the cover and tints the window with them. If you'd rather use your own, there are eight fixed pairs and you can pick any other.
 - **Clips and long recordings.** From 5 seconds to 10 minutes back, or an open-ended recording with **Alt+F7**.
-- **You choose what's heard.** The game, your voice and any programs you like, such as your calls or your music, each with its own volume. You can change it mid-game, and each one can also have its own track for editing later.
+- **Your controls on the video.** Keyboard, mouse or controller, drawn in a corner and lighting up as you use them. If you like, the same clip is saved without them too.
+- **You choose what's heard.** The game, your voice and every program, such as your calls or your music, each with its own switch and volume. What's on is heard and what's off isn't, even if it's playing. You can change it mid-game, and each one can also have its own track for editing later.
+- **The game or the whole desktop.** To record something else, switch to the full screen. When you quit Eklypse it goes back to games, unless you ask it to stay that way.
 - **Lossless trimming.** The editor cuts the video without encoding it again.
 - **Local profiles.** Each one keeps its quality, shortcuts, look and folder, and has an emblem you draw. A game can switch to its own when it opens.
 - **Motion your way.** Turn animations off by group, speed them up, or follow what Windows says.
@@ -24,6 +26,7 @@ Eklypse recognizes the game you open and keeps its last seconds in memory. When 
 | --- | --- |
 | ![Clips](docs/capturas/clips.png) | ![Editor](docs/capturas/editor.png) |
 | ![Games](docs/capturas/juegos.png) | ![Profiles](docs/capturas/perfiles.png) |
+| ![Controls on the clip](docs/capturas/controles.png) | ![Recording the desktop](docs/capturas/escritorio.png) |
 | ![Sound settings](docs/capturas/sonido.png) | ![Look settings](docs/capturas/ajustes.png) |
 
 The games in the pictures don't exist: they come from demo mode (`eklypse --demo`).
@@ -39,7 +42,7 @@ Measured on a four-core laptop from 2017 with Windows 10, capturing a real game 
 | With the game in the background | the same | 0.0% |
 | Window open and idle | 51 MB more | under 0.1% |
 
-These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. The program is 8 MB and needs nothing else installed.
+These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. Drawing the controls hardly changes them. Saving each clip both with and without them does: that's two videos at once, so those 55 MB become 110 and the processor works about half as hard again. The program is 8 MB and needs nothing else installed.
 
 ## How it gets there
 
@@ -70,7 +73,10 @@ cargo build --profile dist
 
 ## Known limits
 
-- On Windows 10 it captures the screen, so it stops while the game is in the background. That's on purpose: otherwise the clip would show your other windows.
+- On Windows 10 it captures the screen, so it stops while the game is in the background. That's on purpose: otherwise the clip would show your other windows. If that's what you want, choose the whole desktop.
+- Recording the desktop covers the main screen only. Any others are left out.
+- The controls also light up with what you type inside the game, such as chat. They stay dark in games opened as administrator, because Windows won't tell other programs about them.
+- The controller has to be Xbox-compatible. A PlayStation one only shows if a program like DS4Windows makes it look like one.
 - Choosing single programs needs Windows 10 version 2004 or later. Older versions record everything that plays.
 - Windows won't let anyone listen to calls on their own, so Eklypse takes them from what your speakers play. It needs about a second to notice that one has started. If there are two at once on the same speakers, you'll hear both; and if those speakers don't run at 48 kHz, everything they play.
 - If a game brings its own voice chat, it may be missing from the clip for the same reason.
