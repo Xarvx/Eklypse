@@ -55,7 +55,7 @@ Los detalles están en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
 
 Descarga el zip de [Releases](https://github.com/Xarvx/Eklypse/releases), descomprímelo donde quieras y abre `eklypse.exe`. Se queda junto al reloj.
 
-Todavía no va firmado, así que Windows puede avisar la primera vez. Si aún no hay ninguna versión publicada, puedes compilarlo.
+Todavía no va firmado, así que Windows puede avisar la primera vez. Junto al zip está su huella SHA-256, para comprobar que es el original, y si lo prefieres puedes compilarlo tú.
 
 ### Compilar
 

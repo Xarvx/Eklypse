@@ -55,7 +55,7 @@ Details are in [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md) (in Spanish).
 
 Download the zip from [Releases](https://github.com/Xarvx/Eklypse/releases), unzip it anywhere and open `eklypse.exe`. It stays by the clock.
 
-It isn't signed yet, so Windows may warn you the first time. If there's no published version yet, you can build it.
+It isn't signed yet, so Windows may warn you the first time. Its SHA-256 hash is next to the zip, so you can check it's the original, and you can build it yourself if you prefer.
 
 ### Build
 
