@@ -1,9 +1,10 @@
 //! El eclipse: el búfer en vivo.
 //!
-//! La carátula del juego es el sol. Al capturar, la luna la tapa y queda la
-//! corona: un rayo por cada segundo guardado, tan largo como fuerte sonó. La
-//! posición más reciente avanza como un segundero y pisa el segundo más viejo,
-//! que es exactamente lo que hace la memoria circular por debajo.
+//! La carátula del juego es el sol. A su alrededor está la corona: un rayo por
+//! cada segundo guardado, tan largo como fuerte sonó. La posición más reciente
+//! avanza como un segundero y pisa el segundo más viejo, que es exactamente lo
+//! que hace la memoria circular por debajo. La luna solo pasa por delante para
+//! cambiar una carátula por otra, como cuenta [`crate::transit`].
 
 use std::f32::consts::{FRAC_PI_2, TAU};
 
@@ -15,22 +16,34 @@ use crate::skin::{Skin, mix, settle, smooth};
 /// Más rayos que esto se empastan: cada uno pasa a valer varios segundos.
 const MAX_RAYS: usize = 120;
 
+/// Una imagen y su tamaño.
+type Image = (TextureId, Vec2);
+
+/// Lo que se ve en el sitio del sol.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sun {
+    /// No hay juego: solo queda el hueco donde irá.
+    Empty,
+    /// El color, sin carátula.
+    Plain,
+    Cover(Image),
+}
+
 pub struct Dial<'a> {
     pub center: Pos2,
     /// Radio del sol.
     pub sun: f32,
-    pub cover: Option<(TextureId, Vec2)>,
-    /// No hay juego: solo queda el hueco donde irá.
-    pub empty: bool,
+    pub face: Sun,
+    /// Cuánto luce: 1 capturando, menos si está parado.
+    pub light: f32,
     /// Volumen de cada segundo, del más antiguo al más reciente.
     pub levels: &'a [u8],
     pub capacity: usize,
     /// Segundos que ha dado la aguja desde que empezó.
     pub head: usize,
-    /// 0 es eclipse total; 1, la luna fuera.
-    pub phase: f32,
-    /// Dirección en la que se aparta la luna, en radianes.
-    pub angle: f32,
+    /// Si está pasando la luna, por dónde va: de 1, por donde entra, a -1, por
+    /// donde sale. En 0 lo tapa todo.
+    pub moon: Option<f32>,
     /// De 0 a 1, cuánto se ha desplegado la corona.
     pub bloom: f32,
 }
@@ -43,65 +56,37 @@ pub struct Ray {
     pub color: Color32,
 }
 
+/// Por dónde entra la luna, en radianes: desde arriba a la derecha.
+const ENTRY: f32 = -0.72;
+
 impl Dial<'_> {
     pub fn paint(&self, painter: &Painter, skin: &Skin) {
-        if self.empty && self.phase >= 1.0 {
-            painter.circle(self.center, self.sun, skin.raised, Stroke::new(2.0, skin.accent));
-        }
         for ray in self.rays(skin) {
             let width = self.ray_width();
             painter.line_segment([ray.from, ray.to], Stroke::new(width, ray.color));
         }
-        if self.empty && self.phase >= 1.0 {
-            return;
+        // Con el sol tapado solo asoma un filo, y ahí queda mejor el color limpio.
+        let seen = self.moon.map_or(1.0, |m| smooth(m.abs() / 0.08));
+        match self.face {
+            Sun::Empty => {
+                painter.circle(self.center, self.sun, skin.raised, Stroke::new(2.0, skin.accent));
+            }
+            Sun::Plain => {
+                let color = mix(skin.ground, skin.accent, 0.3 + 0.7 * self.light);
+                painter.circle_filled(self.center, self.sun, color);
+            }
+            Sun::Cover(image) => {
+                let under = mix(skin.ground, skin.accent, self.light * (1.0 - seen));
+                painter.circle_filled(self.center, self.sun, under);
+                picture(painter, self.center, self.sun, image, seen * self.light);
+            }
         }
-        self.sun(painter, skin);
-        let depth = self.phase.clamp(0.0, 1.0);
-        let shift = vec2(self.angle.cos(), self.angle.sin()) * self.sun * 2.04 * depth;
-        // En la totalidad queda un filo de sol, como el anillo de diamante.
-        let rim = self.sun * 0.028;
-        let moon = overlap(self.center, self.sun + 0.5, self.center + shift, self.sun - rim);
-        if moon.len() > 2 {
-            painter.add(Shape::convex_polygon(moon, skin.moon, Stroke::NONE));
+        if let Some(place) = self.moon {
+            let way = vec2(ENTRY.cos(), ENTRY.sin()) * place * self.sun * 2.04;
+            // En la totalidad queda un filo de sol, como el anillo de diamante.
+            let rim = self.sun * 0.028;
+            moon(painter, skin, (self.center, self.sun), way, self.sun - rim);
         }
-    }
-
-    fn sun(&self, painter: &Painter, skin: &Skin) {
-        let Some((texture, size)) = self.cover else {
-            painter.circle_filled(self.center, self.sun, skin.accent);
-            return;
-        };
-        // En la totalidad solo asoma el filo, y ahí queda mejor el color limpio.
-        painter.circle_filled(self.center, self.sun, skin.accent);
-        let seen = smooth(self.phase / 0.08);
-        if seen <= 0.0 {
-            return;
-        }
-        let mut mesh = Mesh::with_texture(texture);
-        // Recorte cuadrado, algo por encima del centro: ahí suele estar la cara.
-        let (w, h) = if size.x < size.y { (1.0, size.x / size.y) } else { (size.y / size.x, 1.0) };
-        let middle = pos2(0.5, 0.5 - (1.0 - h) * 0.22);
-        let mut vertex = |offset: Vec2, radius: f32, alpha: f32| {
-            let uv = middle + vec2(offset.x * w, offset.y * h) * 0.5;
-            let color = Color32::WHITE.gamma_multiply(alpha);
-            mesh.vertices.push(Vertex { pos: self.center + offset * radius, uv, color });
-        };
-        vertex(Vec2::ZERO, 0.0, seen);
-        const SIDES: u32 = 96;
-        for i in 0..SIDES {
-            let a = TAU * i as f32 / SIDES as f32;
-            let way = vec2(a.cos(), a.sin());
-            // El último píxel se desvanece: así el borde no queda dentado.
-            vertex(way, self.sun - 1.4, seen);
-            vertex(way, self.sun - 0.2, 0.0);
-        }
-        for i in 0..SIDES {
-            let (a, b) = (1 + i * 2, 1 + (i + 1) % SIDES * 2);
-            mesh.add_triangle(0, a, b);
-            mesh.add_triangle(a, a + 1, b);
-            mesh.add_triangle(b, a + 1, b + 1);
-        }
-        painter.add(Shape::mesh(mesh));
     }
 
     fn slots(&self) -> usize {
@@ -151,6 +136,46 @@ impl Dial<'_> {
     }
 }
 
+/// La luna solo se ve donde tapa algo: contra el cielo es invisible.
+fn moon(painter: &Painter, skin: &Skin, sun: (Pos2, f32), shift: Vec2, radius: f32) {
+    let shape = overlap(sun.0, sun.1 + 0.5, sun.0 + shift, radius);
+    if shape.len() > 2 {
+        painter.add(Shape::convex_polygon(shape, skin.moon, Stroke::NONE));
+    }
+}
+
+/// Una imagen recortada en círculo.
+fn picture(painter: &Painter, center: Pos2, radius: f32, (texture, size): Image, seen: f32) {
+    if seen <= 0.0 {
+        return;
+    }
+    let mut mesh = Mesh::with_texture(texture);
+    // Recorte cuadrado, algo por encima del centro: ahí suele estar la cara.
+    let (w, h) = if size.x < size.y { (1.0, size.x / size.y) } else { (size.y / size.x, 1.0) };
+    let middle = pos2(0.5, 0.5 - (1.0 - h) * 0.22);
+    let mut vertex = |offset: Vec2, radius: f32, alpha: f32| {
+        let uv = middle + vec2(offset.x * w, offset.y * h) * 0.5;
+        let color = Color32::WHITE.gamma_multiply(alpha);
+        mesh.vertices.push(Vertex { pos: center + offset * radius, uv, color });
+    };
+    vertex(Vec2::ZERO, 0.0, seen);
+    const SIDES: u32 = 96;
+    for i in 0..SIDES {
+        let a = TAU * i as f32 / SIDES as f32;
+        let way = vec2(a.cos(), a.sin());
+        // El último píxel se desvanece: así el borde no queda dentado.
+        vertex(way, radius - 1.4, seen);
+        vertex(way, radius - 0.2, 0.0);
+    }
+    for i in 0..SIDES {
+        let (a, b) = (1 + i * 2, 1 + (i + 1) % SIDES * 2);
+        mesh.add_triangle(0, a, b);
+        mesh.add_triangle(a, a + 1, b);
+        mesh.add_triangle(b, a + 1, b + 1);
+    }
+    painter.add(Shape::mesh(mesh));
+}
+
 /// Zona común de dos círculos, que siempre es convexa.
 fn overlap(a: Pos2, ra: f32, b: Pos2, rb: f32) -> Vec<Pos2> {
     let gap = a.distance(b);
@@ -173,7 +198,16 @@ fn overlap(a: Pos2, ra: f32, b: Pos2, rb: f32) -> Vec<Pos2> {
     };
     let (ha, hb) = (half(ra, rb), half(rb, ra));
     let back = way + std::f32::consts::PI;
-    ring(a, ra, way - ha, way + ha, 64).chain(ring(b, rb, back - hb, back + hb, 64)).collect()
+    let mut shape: Vec<_> =
+        ring(a, ra, way - ha, way + ha, 64).chain(ring(b, rb, back - hb, back + hb, 64)).collect();
+    // Dos puntos casi iguales no tienen una dirección fiable: al suavizar el borde
+    // saldría un pico enorme.
+    const NEAR: f32 = 0.25;
+    shape.dedup_by(|next, last| next.distance(*last) < NEAR);
+    while shape.len() > 1 && shape[0].distance(shape[shape.len() - 1]) < NEAR {
+        shape.pop();
+    }
+    shape
 }
 
 /// La corona se desenrolla y se convierte en la tira del clip recién guardado.
@@ -203,7 +237,7 @@ pub fn emblem(
     center: Pos2,
     radius: f32,
     look: &eklypse_core::profile::Emblem,
-    image: Option<(TextureId, Vec2)>,
+    image: Option<Image>,
 ) {
     let accent = crate::skin::color(look.color);
     let sun = if look.rays > 0 { radius * 0.72 } else { radius };
@@ -218,27 +252,14 @@ pub fn emblem(
         let width = (radius * 0.05).clamp(1.0, 3.0);
         painter.line_segment([from, to], Stroke::new(width, accent));
     }
-    let dial = Dial {
-        center,
-        sun,
-        cover: image,
-        empty: false,
-        levels: &[],
-        capacity: 1,
-        head: 0,
-        phase: look.phase,
-        angle: look.angle.to_radians(),
-        bloom: 0.0,
-    };
-    let skin = Skin { accent, ..*skin };
+    painter.circle_filled(center, sun, accent);
     // Con imagen no hay luna: se ve entera.
-    Dial { phase: if image.is_some() { 1.0 } else { look.phase }, ..dial }.sun(painter, &skin);
-    if image.is_none() {
-        let angle = look.angle.to_radians();
-        let shift = vec2(angle.cos(), angle.sin()) * sun * 2.04 * look.phase;
-        let moon = overlap(center, sun + 0.4, center + shift, sun * 0.93);
-        if moon.len() > 2 {
-            painter.add(Shape::convex_polygon(moon, skin.moon, Stroke::NONE));
+    match image {
+        Some(image) => picture(painter, center, sun, image, 1.0),
+        None => {
+            let angle = look.angle.to_radians();
+            let shift = vec2(angle.cos(), angle.sin()) * sun * 2.04 * look.phase;
+            moon(painter, skin, (center, sun), shift, sun * 0.93);
         }
     }
 }
@@ -251,13 +272,12 @@ mod tests {
         let dial = Dial {
             center: Pos2::ZERO,
             sun: 100.0,
-            cover: None,
-            empty: false,
+            face: Sun::Plain,
+            light: 1.0,
             levels,
             capacity,
             head,
-            phase: 0.0,
-            angle: 0.0,
+            moon: None,
             bloom: 1.0,
         };
         let skin = Skin::get(&egui::Context::default());
@@ -291,5 +311,18 @@ mod tests {
             }
         }
         assert!(overlap(Pos2::ZERO, 100.0, pos2(198.0, 0.0), 97.0).is_empty());
+    }
+
+    #[test]
+    fn el_borde_de_la_luna_no_tiene_picos() {
+        for i in 0..4000 {
+            let gap = i as f32 * 0.05;
+            let shape =
+                overlap(Pos2::ZERO, 100.0, vec2(0.75, -0.66).normalized().to_pos2() * gap, 97.0);
+            let next = |i: usize| shape[(i + 1) % shape.len()];
+            for (i, p) in shape.iter().enumerate() {
+                assert!(p.distance(next(i)) > 0.2 || shape.len() < 3, "a {gap}: {p:?}");
+            }
+        }
     }
 }

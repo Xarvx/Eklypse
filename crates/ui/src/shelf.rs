@@ -13,7 +13,7 @@ use std::thread;
 use std::time::UNIX_EPOCH;
 
 use chrono::{DateTime, Local, NaiveDateTime, TimeZone};
-use egui::{ColorImage, Context, TextureHandle, TextureId, TextureOptions, Vec2};
+use egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, TextureOptions, Vec2};
 use eklypse_core::game::fnv1a;
 use eklypse_core::paths::Paths;
 use eklypse_mp4::Movie;
@@ -121,6 +121,10 @@ pub struct Shelf {
 
 /// Imágenes que se conservan aunque no estén a la vista.
 const KEEP: usize = 90;
+/// Las carátulas se enseñan a un tercio de su tamaño: sin versiones reducidas,
+/// la gráfica se salta píxeles y salen con grano, sobre todo al moverse.
+const REDUCED: TextureOptions =
+    TextureOptions { mipmap_mode: Some(TextureFilter::Linear), ..TextureOptions::LINEAR };
 
 impl Shelf {
     pub fn new(ctx: &Context, paths: &Paths) -> Self {
@@ -180,10 +184,9 @@ impl Shelf {
     pub fn insert(&mut self, ctx: &Context, picture: Picture, image: Option<ColorImage>) {
         let used = ctx.input(|i| i.time);
         let slot = match image {
-            Some(image) => Slot::Ready {
-                texture: ctx.load_texture("imagen", image, TextureOptions::LINEAR),
-                used,
-            },
+            Some(image) => {
+                Slot::Ready { texture: ctx.load_texture("imagen", image, REDUCED), used }
+            }
             None => Slot::Missing,
         };
         self.pictures.insert(picture, slot);

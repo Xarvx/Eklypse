@@ -4,7 +4,7 @@ use egui::{Align2, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
 use eklypse_core::i18n::T;
 
 use crate::app::App;
-use crate::dial::Dial;
+use crate::dial::{Dial, Sun};
 use crate::skin::{Skin, body, display, strong};
 use crate::sys;
 use crate::widgets::{self, Tone, button, text};
@@ -34,13 +34,12 @@ pub fn show(_: &mut App, ui: &mut Ui) {
     let dial = Dial {
         center,
         sun: 88.0,
-        cover: None,
-        empty: false,
+        face: Sun::Plain,
+        light: 1.0,
         levels: &levels,
         capacity: 30,
         head: 30,
-        phase: 0.0,
-        angle: 0.0,
+        moon: Some(0.0),
         bloom: 1.0,
     };
     dial.paint(ui.painter(), &skin);

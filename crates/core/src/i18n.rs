@@ -175,8 +175,6 @@ texts! {
         "When something good happens, press {} and it will show up here";
     HomeEmptyNoKey = "Elige un atajo en Ajustes para guardar tu primer clip",
         "Pick a shortcut in Settings to save your first clip";
-    StateCapturing = "Capturando. Se guardan siempre los últimos {}",
-        "Capturing. The last {} are always kept";
     StateStarting = "Preparando la captura", "Getting capture ready";
     StatePaused = "En pausa. No se está capturando nada", "Paused. Nothing is being captured";
     StateAway = "El juego está en segundo plano. La captura sigue al volver",
@@ -425,8 +423,8 @@ texts! {
     MotionInterfaceHint = "Transiciones cortas al pasar y al pulsar",
         "Short transitions on hover and press";
     MotionEclipse = "Eclipse", "Eclipse";
-    MotionEclipseHint = "La luna que se mueve y la corona que se desenrolla al guardar",
-        "The moving moon and the corona unrolling when you save";
+    MotionEclipseHint = "La luna que pasa al cambiar de juego y la corona que se desenrolla al guardar",
+        "The moon crossing when the game changes and the corona unrolling when you save";
     MotionColor = "Cambio de colores", "Color changes";
     MotionColorHint = "Fundido al pasar de un juego a otro", "Fades from one game to the next";
     MotionSpeed = "Velocidad", "Speed";

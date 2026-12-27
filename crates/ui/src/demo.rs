@@ -8,7 +8,7 @@ use std::thread;
 use std::time::Duration;
 
 use chrono::Local;
-use egui::{ColorImage, Context, ViewportCommand};
+use egui::{ColorImage, Context, Pos2, RawInput, ViewportCommand, pos2};
 use eklypse_core::game::Origin;
 use eklypse_core::profile::{AppSound, Codec, ColorSource, Emblem};
 use eklypse_core::protocol::{
@@ -18,7 +18,7 @@ use eklypse_core::settings::Language;
 use eklypse_core::theme::Base;
 use eklypse_core::{Game, Profile, Rgb, palette};
 
-use crate::app::App;
+use crate::app::{App, Page};
 use crate::pages::editor::Editor;
 use crate::pages::settings::Tab;
 use crate::shelf::{Clip, Picture};
@@ -379,6 +379,78 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
     Link { inbox, requests }
 }
 
+/// Fotogramas por segundo de una película.
+const FILM: f64 = 60.0;
+
+/// Pone la hora de la película, un fotograma más cada vez, y mueve el ratón.
+pub fn direct(ctx: &Context, page: Page, input: &mut RawInput) {
+    let slot = egui::Id::unique("claqueta");
+    let frame: u64 = ctx.data(|d| d.get_temp(slot)).unwrap_or(0);
+    ctx.data_mut(|d| d.insert_temp(slot, frame + 1));
+    input.time = Some(frame as f64 / FILM);
+    // Qué se pulsa, dónde y en qué fotograma.
+    let clicks: &[(u64, Pos2)] = match page {
+        Page::Games => &[(70, pos2(299.0, 233.0)), (150, pos2(653.0, 513.0))],
+        _ => &[],
+    };
+    for &(at, pos) in clicks {
+        if frame == at - 20 {
+            input.events.push(egui::Event::PointerMoved(pos));
+        }
+        if frame == at || frame == at + 2 {
+            input.events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: frame == at,
+                modifiers: egui::Modifiers::NONE,
+            });
+        }
+    }
+}
+
+/// Hace en la página lo que haría alguien y guarda uno de cada dos fotogramas.
+pub fn film(ctx: &Context, app: &mut App, demo: &Demo) {
+    let Some(folder) = demo.film.clone() else { return };
+    ctx.request_repaint();
+    let now = ctx.input(|i| i.time);
+    let end = match app.page {
+        Page::Games => 3.8,
+        _ => {
+            // Un juego, luego otro, y al final ninguno.
+            let playing = match now {
+                t if t < 1.0 => None,
+                t if t < 4.0 => Some(0),
+                t if t < 7.0 => Some(3),
+                _ => None,
+            };
+            let phase = if playing.is_some() { Phase::Capturing } else { Phase::Idle };
+            let seconds = if playing.is_some() { 47 + now as usize } else { 0 };
+            let game = playing.map(game);
+            app.model.status = Status { game, ..status(phase, seconds, None) };
+            9.0
+        }
+    };
+    let frame = (now * FILM).round() as u64;
+    let last = now >= end;
+    if frame.is_multiple_of(2) || last {
+        let closer = ctx.clone();
+        ctx.request_screenshot(move |image| {
+            save(&folder.join(format!("{frame:04}.png")), &image);
+            if last {
+                closer.send_viewport_cmd(ViewportCommand::Close);
+            }
+        });
+    }
+}
+
+fn save(path: &std::path::Path, image: &ColorImage) {
+    let rgb: Vec<u8> = image.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
+    let (w, h) = (image.width() as u32, image.height() as u32);
+    if let Err(e) = image::save_buffer(path, &rgb, w, h, image::ColorType::Rgb8) {
+        log::error!("no se pudo guardar la captura: {e}");
+    }
+}
+
 /// Guarda lo que se ve y cierra la ventana.
 pub fn shoot(ctx: &Context, demo: &Demo) {
     let Some(path) = demo.shot.clone() else { return };
@@ -393,12 +465,7 @@ pub fn shoot(ctx: &Context, demo: &Demo) {
     }
     let closer = ctx.clone();
     ctx.request_screenshot(move |image| {
-        let rgb: Vec<u8> = image.pixels().iter().flat_map(|p| [p.r(), p.g(), p.b()]).collect();
-        let (w, h) = (image.width() as u32, image.height() as u32);
-        let saved = image::save_buffer(&path, &rgb, w, h, image::ColorType::Rgb8);
-        if let Err(e) = saved {
-            log::error!("no se pudo guardar la captura: {e}");
-        }
+        save(&path, &image);
         closer.send_viewport_cmd(ViewportCommand::Close);
         closer.request_repaint();
     });

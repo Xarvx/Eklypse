@@ -4,7 +4,8 @@
 //! - `--background`: solo el proceso central, como al iniciar sesión.
 //! - `--recorder`, `--ui`, `--library`: los hijos que lanza el central.
 //! - `--demo [página]`: la ventana con datos inventados. Con `--shot archivo`
-//!   guarda una captura y se cierra; así se hacen las del README.
+//!   guarda una captura y se cierra; así se hacen las del README. Con `--film
+//!   carpeta` guarda las animaciones de la página, fotograma a fotograma.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -101,6 +102,7 @@ fn demo() -> eklypse_ui::Demo {
     eklypse_ui::Demo {
         page: args.first().filter(|a| !a.starts_with("--")).cloned().unwrap_or_default(),
         shot: after("--shot").map(Into::into),
+        film: after("--film").map(Into::into),
         size: after("--size").and_then(|s| {
             let (w, h) = s.split_once('x')?;
             Some((w.parse().ok()?, h.parse().ok()?))

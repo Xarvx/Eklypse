@@ -1,18 +1,19 @@
 //! Inicio: el eclipse en marcha y lo último que se ha guardado.
 
-use egui::{Align2, Color32, Popup, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Popup, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use eklypse_core::clip::{decimal, duration, size};
 use eklypse_core::i18n::{Lang, T};
 use eklypse_core::profile::{AppSound, GameAudio, MotionKind};
 use eklypse_core::protocol::{Phase, Request, Status};
 
 use crate::app::{App, Page};
-use crate::dial::{Dial, Ray, unroll};
+use crate::dial::{Dial, Ray, Sun, unroll};
 use crate::icons::Icon;
 use crate::pages::clips::{self, card, card_height};
 use crate::pages::settings::Tab;
 use crate::shelf::Picture;
 use crate::skin::{Once, Skin, body, display, mix, smooth, strong};
+use crate::transit::{Face, Transit};
 use crate::widgets::{self, Tone, button, button_with, text};
 
 /// Un valor que viaja hasta otro.
@@ -45,7 +46,9 @@ impl Glide {
 pub struct State {
     /// Segundos que ha dado la aguja.
     head: usize,
-    moon: Glide,
+    /// Lo que se ve en el sol y el paso de la luna cuando cambia.
+    transit: Transit,
+    light: Glide,
     bloom: Glide,
     /// La corona de camino a la tira del último clip.
     flight: Option<(Once, Vec<Ray>, f32)>,
@@ -59,7 +62,8 @@ impl Default for State {
     fn default() -> Self {
         Self {
             head: 0,
-            moon: Glide::at(1.0),
+            transit: Transit::default(),
+            light: Glide::at(1.0),
             bloom: Glide::at(0.0),
             flight: None,
             rays: Vec::new(),
@@ -162,47 +166,52 @@ fn eclipse(app: &mut App, ui: &mut Ui, stage: Rect) {
     // Los rayos llegan a 1,45 radios.
     let sun = (stage.height() / 2.0 / 1.52).min(stage.width() * 0.17).clamp(70.0, 168.0);
     let center = pos2(stage.left() + sun * 1.46, stage.center().y - 4.0);
-    let slow = app.air.seconds(MotionKind::Eclipse, 1.1);
-    let target = match status.phase {
-        Phase::Capturing | Phase::Starting => 0.0,
-        Phase::Away => 0.16,
-        Phase::Paused | Phase::Failed => 0.42,
-        Phase::Idle => 1.0,
+    let slow = app.air.seconds(MotionKind::Eclipse, 1.2);
+    // Parado no se tapa nada: solo luce menos.
+    let light = match status.phase {
+        Phase::Capturing | Phase::Starting | Phase::Idle => 1.0,
+        Phase::Away => 0.6,
+        Phase::Paused | Phase::Failed => 0.35,
     };
-    let moon = app.home.moon.aim(&ctx, target, slow);
+    let light = app.home.light.aim(&ctx, light, slow * 0.4);
     let bloom = app.home.bloom.aim(&ctx, if live { 1.0 } else { 0.55 }, slow);
-    let cover = status
-        .game
-        .as_ref()
-        .and_then(|g| g.cover.clone())
-        .and_then(|path| app.shelf.picture(&ctx, &Picture::Cover(path)));
+    let wanted = match &status.game {
+        None => Face::Empty,
+        Some(game) => match &game.cover {
+            Some(path) => Face::Cover(path.clone()),
+            None => Face::Plain(game.id.clone()),
+        },
+    };
+    let image = |app: &mut App, face: &Face| match face {
+        Face::Cover(path) => app.shelf.picture(&ctx, &Picture::Cover(path.clone())),
+        _ => None,
+    };
+    // Se encarga ya la nueva: así está lista cuando la luna se aparte.
+    let ready = image(app, &wanted).is_some() || !matches!(wanted, Face::Cover(_));
+    let now = ctx.input(|i| i.time);
+    let moon = app.home.transit.pass(&wanted, ready, now, slow);
+    if moon.is_some() {
+        ctx.request_repaint();
+    }
+    let shown = app.home.transit.face().clone();
     let dial = Dial {
         center,
         sun,
-        cover,
-        empty: status.game.is_none(),
+        face: match (&shown, image(app, &shown)) {
+            (Face::Empty, _) => Sun::Empty,
+            (_, Some(cover)) => Sun::Cover(cover),
+            _ => Sun::Plain,
+        },
+        light,
         levels: &status.buffer.levels,
         capacity: status.capacity.max(app.profile().capture.seconds) as usize,
         head: app.home.head,
-        phase: moon,
-        angle: -0.72,
+        moon,
         bloom,
     };
     let painter = ui.painter().clone();
     dial.paint(&painter, &skin);
     app.home.rays = dial.rays(&skin);
-
-    // Sobre la luna, cuánto hay guardado.
-    let shown = 1.0 - smooth(moon / 0.12);
-    if live && shown > 0.0 {
-        let ink = Color32::from_gray(245).gamma_multiply(shown);
-        let time = duration(status.buffer.seconds);
-        let at = center - vec2(0.0, sun * 0.09);
-        painter.text(at, Align2::CENTER_CENTER, time, display(sun * 0.52), ink);
-        let under = center + vec2(0.0, sun * 0.30);
-        let ink = Color32::from_gray(165).gamma_multiply(shown);
-        painter.text(under, Align2::CENTER_CENTER, T::HomeReady.s(), body(sun * 0.115), ink);
-    }
 
     let left = center.x + sun * 1.46 + 46.0;
     let column = Rect::from_min_max(pos2(left, stage.top()), stage.max);
@@ -248,22 +257,27 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
 
     let key = |k: Option<eklypse_core::Hotkey>| k.map(|k| k.to_string()).unwrap_or_default();
     let paused = matches!(status.phase, Phase::Paused | Phase::Failed);
-    let (state, tone) = match status.phase {
+    let can_save = status.buffer.seconds >= 1.0;
+    if can_save {
+        kept(ui, skin, status.buffer.seconds);
+    }
+    let state = match status.phase {
         Phase::Failed => {
             let problem = status.problem.unwrap_or(eklypse_core::protocol::Problem::Unexpected);
             let (what, fix) = problem.explain();
-            (format!("{what}. {fix}."), skin.danger)
+            Some((format!("{what}. {fix}."), skin.danger))
         }
-        Phase::Paused => (T::StatePaused.s().into(), skin.dim),
-        Phase::Away => (T::StateAway.s().into(), skin.dim),
-        Phase::Starting => (T::StateStarting.s().into(), skin.dim),
-        _ => (T::StateCapturing.with(&[&duration(status.capacity as f32)]), skin.dim),
+        Phase::Paused => Some((T::StatePaused.s().into(), skin.dim)),
+        Phase::Away => Some((T::StateAway.s().into(), skin.dim)),
+        _ if !can_save => Some((T::StateStarting.s().into(), skin.dim)),
+        _ => None,
     };
-    text(ui, &state, body(16.0), tone);
-    ui.add_space(18.0);
+    if let Some((words, tone)) = state {
+        text(ui, &words, body(16.0), tone);
+    }
+    ui.add_space(16.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
-        let can_save = status.buffer.seconds >= 1.0;
         ui.add_enabled_ui(can_save, |ui| {
             if button_with(ui, T::TraySave.s(), &key(hotkeys.save), Tone::Main).clicked() {
                 app.send(Request::SaveClip);
@@ -309,6 +323,20 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
             text(ui, &T::VideoDropped.with(&[&lost]), body(13.5), skin.danger);
         }
     }
+}
+
+/// Cuánto hay guardado, que es lo que se llevaría un clip ahora mismo.
+fn kept(ui: &mut Ui, skin: &Skin, seconds: f32) {
+    let painter = ui.painter().clone();
+    let time = painter.layout_no_wrap(duration(seconds), display(30.0), skin.text);
+    let words = painter.layout_no_wrap(T::HomeReady.s().into(), body(16.0), skin.dim);
+    let size = vec2(time.size().x + 9.0 + words.size().x, time.size().y);
+    let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+    // Sobre el mismo renglón, aunque la cifra sea mayor.
+    let below = time.size().y - words.size().y;
+    let at = pos2(rect.right() - words.size().x, rect.top() + below * 0.82);
+    painter.galley(rect.min, time, skin.text);
+    painter.galley(at, words, skin.dim);
 }
 
 /// Lo que se oye en los clips, a mano para cambiarlo sin salir de aquí.

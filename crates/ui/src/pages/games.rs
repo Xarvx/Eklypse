@@ -1,30 +1,39 @@
 //! Los juegos encontrados y lo que se quiere distinto en cada uno.
+//!
+//! La ficha está siempre puesta y la rejilla no se recoloca al elegir: lo único
+//! que se mueve es la carátula elegida, que va de su sitio a la ficha.
 
 use std::path::PathBuf;
 
 use egui::{
-    Color32, CursorIcon, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder, pos2, vec2,
+    Color32, Context, CursorIcon, Id, Rect, ScrollArea, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    pos2, vec2,
 };
 use eklypse_core::Game;
 use eklypse_core::clip::duration;
 use eklypse_core::game::Origin;
 use eklypse_core::i18n::T;
+use eklypse_core::profile::MotionKind;
 use eklypse_core::protocol::Request;
 use eklypse_core::settings::GamePrefs;
 
 use crate::app::App;
-use crate::icons::Icon;
 use crate::shelf::Picture;
-use crate::skin::{Skin, body, color, display, mix, strong};
-use crate::widgets::{self, Tone, button, clipped, icon_button, text};
+use crate::skin::{Once, Skin, body, color, display, mix, settle, strong};
+use crate::widgets::{self, Tone, button, clipped, text};
 
+/// Ancho de la ficha y lo que la separa de la rejilla.
 const SIDE: f32 = 310.0;
+const APART: f32 = 34.0;
 /// Sitio alrededor de la rejilla para el contorno de lo elegido.
 const EDGE: f32 = 4.0;
 
 #[derive(Default)]
 pub struct State {
+    /// El que se ha pulsado. Sin ninguno, la ficha es la del que esté abierto.
     pub chosen: Option<String>,
+    /// La carátula recién elegida, de camino a la ficha, y de dónde sale.
+    flight: Option<(Once, Rect)>,
     search: String,
     /// Nombre a medio escribir y a qué juego pertenece.
     name: (String, String),
@@ -49,20 +58,18 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     ui.add_space(10.0);
 
     let area = ui.available_rect_before_wrap();
-    let chosen = app.games.chosen.clone().and_then(|id| app.game(&id).cloned());
-    let open =
-        ui.ctx().animate_bool_with_time(Id::unique("ficha"), chosen.is_some(), skin.quick * 1.3);
-    let grid =
-        Rect::from_min_max(area.min, pos2(area.right() - (SIDE + 34.0) * open, area.bottom()));
-    let needle = app.games.search.to_lowercase();
-    let mut games: Vec<Game> = app
-        .model
-        .games
-        .iter()
-        .filter(|g| needle.is_empty() || g.name.to_lowercase().contains(&needle))
-        .cloned()
-        .collect();
+    let grid = Rect::from_min_max(area.min, pos2(area.right() - SIDE - APART, area.bottom()));
+    let mut games = app.model.games.clone();
     games.sort_by_key(|g| g.name.to_lowercase());
+    let running = app.model.status.game.as_ref().map(|g| &g.id);
+    let shown = [app.games.chosen.as_ref(), running]
+        .into_iter()
+        .flatten()
+        .find_map(|id| games.iter().find(|g| g.id == *id))
+        .or(games.first())
+        .cloned();
+    let needle = app.games.search.to_lowercase();
+    games.retain(|g| needle.is_empty() || g.name.to_lowercase().contains(&needle));
 
     let mut list = ui.new_child(UiBuilder::new().id_salt("rejilla").max_rect(grid.expand(EDGE)));
     if games.is_empty() {
@@ -75,22 +82,15 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         text(&mut list, title.s(), strong(19.0), skin.text);
         text(&mut list, hint.s(), body(14.5), skin.dim);
     } else {
-        covers(app, &mut list, &games);
+        covers(app, &mut list, &games, shown.as_ref().map(|g| g.id.as_str()));
     }
-    if let Some(game) = chosen
-        && open > 0.0
-    {
-        let place = Rect::from_min_max(pos2(area.right() - SIDE, area.top()), area.max);
-        let builder = UiBuilder::new()
-            .id_salt("lateral")
-            .max_rect(place.translate(vec2((1.0 - open) * 30.0, 0.0)));
-        let mut side = ui.new_child(builder);
-        side.set_opacity(open);
-        details(app, &mut side, &game);
-    }
+    let Some(game) = shown else { return };
+    let place = Rect::from_min_max(pos2(area.right() - SIDE, area.top()), area.max);
+    let mut side = ui.new_child(UiBuilder::new().id_salt("lateral").max_rect(place));
+    details(app, &mut side, &game);
 }
 
-fn covers(app: &mut App, ui: &mut Ui, games: &[Game]) {
+fn covers(app: &mut App, ui: &mut Ui, games: &[Game], shown: Option<&str>) {
     let ctx = ui.ctx().clone();
     let skin = Skin::of(ui);
     let gap = 18.0;
@@ -112,22 +112,32 @@ fn covers(app: &mut App, ui: &mut Ui, games: &[Game]) {
                 let art = Rect::from_min_size(rect.min, vec2(wide, wide * 1.5));
                 let off = app.model.settings.prefs(&game.id).capture == Some(false);
                 cover(app, ui, art, game, if off { 0.35 } else { 1.0 });
-                let current = app.games.chosen.as_deref() == Some(&game.id);
-                if current || near > 0.0 || response.has_focus() {
-                    let ink = if current { skin.accent } else { skin.dim.gamma_multiply(near) };
+                let current = shown == Some(&game.id);
+                let on = ctx.animate_bool_with_time(response.id.with("on"), current, skin.quick);
+                let near = near.max(if response.has_focus() { 1.0 } else { 0.0 });
+                if on > 0.0 || near > 0.0 {
+                    let ink = mix(skin.dim.gamma_multiply(near), skin.accent, on);
                     let stroke = Stroke::new(2.0, ink);
                     ui.painter().rect_stroke(art.expand(3.0), 6, stroke, StrokeKind::Inside);
                 }
                 let below = Rect::from_min_max(pos2(rect.left(), art.bottom() + 6.0), rect.max);
                 let mut words = ui.new_child(UiBuilder::new().max_rect(below));
-                let ink = mix(skin.dim, skin.text, if current { 1.0 } else { near });
+                let ink = mix(skin.dim, skin.text, near.max(on));
                 clipped(&mut words, &game.name, body(13.5), if off { skin.faint } else { ink });
-                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                    app.games.chosen = if current { None } else { Some(game.id.clone()) };
+                if response.on_hover_cursor(CursorIcon::PointingHand).clicked() && !current {
+                    app.games.choose(&ctx, game, art, app.air.seconds(MotionKind::Interface, 0.32));
                 }
             }
         }
     });
+}
+
+impl State {
+    /// Pasa a la ficha de otro juego, con su carátula saliendo de `from`.
+    pub fn choose(&mut self, ctx: &Context, game: &Game, from: Rect, lasts: f32) {
+        self.chosen = Some(game.id.clone());
+        self.flight = (lasts > 0.0).then(|| (Once::start(ctx, lasts), from));
+    }
 }
 
 /// Carátula, o el nombre sobre el color del juego si no hay ninguna.
@@ -158,32 +168,42 @@ fn details(app: &mut App, ui: &mut Ui, game: &Game) {
     let skin = Skin::of(ui);
     let before = app.model.settings.prefs(&game.id);
     let mut prefs = before.clone();
-    ScrollArea::vertical().id_salt("ficha").auto_shrink(false).show(ui, |ui| {
+    let trip = app.games.flight.map_or(1.0, |(trip, _)| trip.progress(ui.ctx()));
+    let above = ui.painter().clone();
+    ScrollArea::vertical().id_salt(("ficha", &game.id)).auto_shrink(false).show(ui, |ui| {
         ui.set_width(SIDE - 10.0);
+        // Lo escrito espera a que la carátula esté llegando.
+        let ready = ((trip - 0.25) / 0.75).max(0.0);
         ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 14.0;
             let (art, _) = ui.allocate_exact_size(vec2(92.0, 138.0), Sense::hover());
-            cover(app, ui, art, game, 1.0);
+            match app.games.flight {
+                Some((_, from)) if trip < 1.0 => {
+                    // Por encima de la rejilla y de la propia ficha.
+                    let mut over = ui.new_child(UiBuilder::new().max_rect(art));
+                    over.set_clip_rect(above.ctx().content_rect());
+                    let place = from.lerp_towards(&art, settle(trip));
+                    cover(app, &over, place, game, 1.0);
+                }
+                _ => {
+                    app.games.flight = None;
+                    cover(app, ui, art, game, 1.0);
+                }
+            }
+            ui.set_opacity(ready);
             ui.vertical(|ui| {
                 ui.set_width(ui.available_width());
                 let job = egui::text::LayoutJob::simple(
                     game.name.clone(),
                     display(24.0),
                     skin.text,
-                    ui.available_width() - 34.0,
+                    ui.available_width(),
                 );
                 ui.add(egui::Label::new(job));
                 text(ui, game.origin.label(), body(13.5), skin.dim);
             });
         });
-        let close = Rect::from_min_size(
-            pos2(ui.max_rect().right() - 30.0, ui.min_rect().top()),
-            egui::Vec2::splat(30.0),
-        );
-        let mut corner = ui.new_child(UiBuilder::new().max_rect(close));
-        if icon_button(&mut corner, Icon::Close, T::Close.s()).clicked() {
-            app.games.chosen = None;
-        }
-
+        ui.set_opacity(ready);
         widgets::heading(ui, T::GameName.s());
         if app.games.name.0 != game.id {
             app.games.name = (game.id.clone(), game.name.clone());

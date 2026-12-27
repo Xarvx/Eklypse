@@ -268,8 +268,18 @@ fn notice_text(notice: &Notice) -> Option<Told> {
 }
 
 impl eframe::App for App {
+    fn raw_input_hook(&mut self, ctx: &Context, input: &mut egui::RawInput) {
+        // Una película no va al ritmo del equipo, sino a 60 por segundo exactos.
+        if self.demo.as_ref().is_some_and(|d| d.film.is_some()) {
+            demo::direct(ctx, self.page, input);
+        }
+    }
+
     fn logic(&mut self, ctx: &Context, _: &mut eframe::Frame) {
         self.receive(ctx);
+        if let Some(demo) = self.demo.clone().filter(|d| d.film.is_some()) {
+            demo::film(ctx, self, &demo);
+        }
         self.shelf.poll(ctx);
         let now = ctx.input(|i| i.time);
         if let Some((_, changed)) = &self.pending {

@@ -14,6 +14,7 @@ mod skin;
 mod sounds;
 mod strip;
 mod sys;
+mod transit;
 mod widgets;
 
 use std::io::{BufReader, stdin, stdout};
@@ -44,6 +45,8 @@ pub struct Demo {
     pub page: String,
     /// Guarda una captura aquí y se cierra.
     pub shot: Option<PathBuf>,
+    /// Guarda aquí las animaciones de la página, fotograma a fotograma.
+    pub film: Option<PathBuf>,
     pub size: Option<(f32, f32)>,
     pub locale: Option<String>,
     /// `day`, `black` o `fixed`: otro aspecto que el de fábrica.
@@ -95,7 +98,7 @@ pub fn run(options: Options) -> Result<(), String> {
         .with_inner_size(vec2(size.0, size.1))
         .with_min_inner_size(vec2(900.0, 600.0));
     // Las capturas se hacen fuera de la pantalla, sin molestar a nadie.
-    let hidden = options.demo.as_ref().is_some_and(|d| d.shot.is_some());
+    let hidden = options.demo.as_ref().is_some_and(|d| d.shot.is_some() || d.film.is_some());
     if hidden {
         viewport = viewport.with_position([-9000.0, 0.0]).with_active(false).with_taskbar(false);
     }
