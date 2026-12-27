@@ -558,7 +558,7 @@ checksum = "0e9c71c2167ca323c882b99918929403426e2373ea17242ff5653e0d5e1058be"
 
 [[package]]
 name = "eklypse"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -576,7 +576,7 @@ dependencies = [
 
 [[package]]
 name = "eklypse-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -588,7 +588,7 @@ dependencies = [
 
 [[package]]
 name = "eklypse-games"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "eklypse-core",
  "image",
@@ -599,11 +599,11 @@ dependencies = [
 
 [[package]]
 name = "eklypse-mp4"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "eklypse-recorder"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "chrono",
@@ -616,7 +616,7 @@ dependencies = [
 
 [[package]]
 name = "eklypse-ui"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "chrono",
  "eframe",
