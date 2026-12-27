@@ -75,6 +75,11 @@ impl Queue {
         }));
     }
 
+    /// Si hay sonido para todo ese tramo.
+    pub fn covers(&self, from: i64, len: i64) -> bool {
+        self.start <= from && from + len <= self.start + self.pending.len() as i64
+    }
+
     /// Saca lo que suena desde la muestra `from`. Dice si había algo; si no,
     /// `out` se queda como estaba.
     pub fn take(&mut self, from: i64, out: &mut [Stereo]) -> bool {
@@ -98,6 +103,19 @@ impl Queue {
 pub fn add(out: &mut [Stereo], sound: &[Stereo], volume: f32) {
     for (o, s) in out.as_flattened_mut().iter_mut().zip(sound.as_flattened()) {
         *o += s * volume;
+    }
+}
+
+/// Como `add`, con un volumen que cambia poco a poco a lo largo del bloque.
+pub fn fade(out: &mut [Stereo], sound: &[Stereo], from: f32, to: f32) {
+    if from == to {
+        return add(out, sound, to);
+    }
+    let step = (to - from) / out.len() as f32;
+    let mut volume = from;
+    for (o, s) in out.iter_mut().zip(sound) {
+        volume += step;
+        o.iter_mut().zip(s).for_each(|(o, s)| *o += s * volume);
     }
 }
 

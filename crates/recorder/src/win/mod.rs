@@ -3,8 +3,11 @@
 mod aac;
 mod apps;
 mod audio;
+mod call;
 mod encoder;
 mod gpu;
+mod outputs;
+mod scout;
 mod screen;
 mod session;
 mod stream;

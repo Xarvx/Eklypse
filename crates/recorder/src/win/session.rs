@@ -42,6 +42,7 @@ use crate::cadence::{Cadence, Sight};
 use crate::mix::Layout;
 use crate::ring::{Ring, Spool};
 use crate::save::{self, Format, Recording};
+use crate::split::PATIENCE;
 use crate::{SECOND, nal};
 
 type Reporter = Arc<dyn Fn(Report) + Send + Sync>;
@@ -109,6 +110,8 @@ pub struct Shared {
     ring: Mutex<Ring>,
     recording: Mutex<Option<Recording>>,
     disk_failed: AtomicBool,
+    /// Hasta dónde está ya mezclado el sonido.
+    pub mixed: AtomicI64,
     /// Windows no deja abrir el micrófono.
     pub mic_denied: AtomicBool,
 }
@@ -394,6 +397,7 @@ impl Live {
             ring: Mutex::new(Ring::new(i64::from(capture.seconds) * SECOND, spool)),
             recording: Mutex::new(None),
             disk_failed: AtomicBool::new(false),
+            mixed: AtomicI64::new(i64::MAX),
             mic_denied: AtomicBool::new(false),
         });
         let layout = Layout::new(&job.audio);
@@ -682,11 +686,22 @@ impl Live {
         }
         // Margen para que lleguen el sonido y los fotogramas en curso.
         self.saves.push((now() + SECOND * 35 / 100, to));
+        self.hold();
+    }
+
+    /// Mientras se espera, lo que hace falta para los clips pedidos no se tira.
+    fn hold(&self) {
+        self.shared.ring().hold(self.saves.iter().map(|(_, to)| *to).min());
     }
 
     fn run_saves(&mut self, job: &Job, report: &Reporter, real: i64) -> Vec<JoinHandle<()>> {
         let mut writers = Vec::new();
-        while let Some(i) = self.saves.iter().position(|(due, _)| *due <= real) {
+        // Al empezar una llamada, el sonido puede tardar algo más.
+        let mixed = self.shared.mixed.load(Ordering::Relaxed);
+        let ready = |(due, to): &(i64, i64)| {
+            *due <= real && (mixed >= to - SECOND / 20 || *due + PATIENCE <= real)
+        };
+        while let Some(i) = self.saves.iter().position(ready) {
             let (_, to) = self.saves.remove(i);
             let from = to - i64::from(job.capture.seconds) * SECOND;
             let shot = self.shared.ring().snapshot(from, to);
@@ -699,6 +714,7 @@ impl Live {
                 Ok(writer) => writers.push(writer),
                 Err(e) => log::error!("no se pudo lanzar el guardado: {e}"),
             }
+            self.hold();
         }
         writers
     }

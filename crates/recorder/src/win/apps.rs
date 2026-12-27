@@ -11,8 +11,6 @@ use std::path::PathBuf;
 use anyhow::Result;
 use windows::Win32::Foundation::{FILETIME, HWND, LPARAM};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute};
-use windows::Win32::Media::Audio::*;
-use windows::Win32::System::Com::*;
 use windows::Win32::System::Diagnostics::ToolHelp::*;
 use windows::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION,
@@ -22,9 +20,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GW_OWNER, GetWindow, GetWindowTextLengthW, GetWindowThreadProcessId,
     IsWindowVisible,
 };
-use windows::core::{BOOL, Interface, PWSTR};
+use windows::core::{BOOL, PWSTR};
 
-use super::{Owned, Runtime};
+use super::{Owned, Runtime, outputs};
 
 /// Un programa abierto que se puede elegir.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,13 +54,13 @@ pub fn programs(game: u32) -> Vec<Program> {
 
 fn list(game: u32) -> Result<Vec<Program>> {
     let _runtime = Runtime::start()?;
-    let table = Table::now(started_before)?;
+    let table = Processes::now()?;
     let me = table.owner(std::process::id()).map(|p| p.exe.clone());
     let system = std::env::var_os("SystemRoot").map_or_else(|| r"C:\Windows".into(), PathBuf::from);
-    let sounding = sessions()?.into_iter();
+    let sounding = outputs::sessions()?.into_iter().map(|s| (s.pid, s.sound()));
     let shown = visible().into_iter().map(|pid| (pid, Sound::Never));
     let mut out: Vec<Program> = Vec::new();
-    for (pid, sound) in sounding.chain(shown) {
+    for (pid, sound) in sounding.filter(|s| s.1 > Sound::Never).chain(shown) {
         let Some(owner) = table.owner(pid) else { continue };
         if Some(&owner.exe) == me.as_ref() || table.under(pid, game) {
             continue;
@@ -107,44 +105,6 @@ fn visible() -> Vec<u32> {
     out
 }
 
-/// Procesos con el sonido abierto en cualquier dispositivo.
-fn sessions() -> Result<Vec<(u32, Sound)>> {
-    // SAFETY: llamadas COM corrientes.
-    unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let devices = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
-        let mut out = Vec::new();
-        for i in 0..devices.GetCount()? {
-            // Un dispositivo que se desconecta justo ahora no estropea el resto.
-            let list = devices.Item(i).and_then(|device| {
-                let manager: IAudioSessionManager2 = device.Activate(CLSCTX_ALL, None)?;
-                manager.GetSessionEnumerator()
-            });
-            let Ok(list) = list else { continue };
-            for i in 0..list.GetCount()? {
-                let Ok(session) = list.GetSession(i) else { continue };
-                let state = session.GetState().unwrap_or(AudioSessionStateExpired);
-                let pid = session.cast::<IAudioSessionControl2>().and_then(|s| s.GetProcessId());
-                // El 0 son los sonidos del propio Windows.
-                if let Ok(pid @ 1..) = pid
-                    && state != AudioSessionStateExpired
-                {
-                    let playing = state == AudioSessionStateActive;
-                    out.push((pid, if playing { Sound::Playing } else { Sound::Ready }));
-                }
-            }
-        }
-        Ok(out)
-    }
-}
-
-/// Procesos que hay que escuchar ahora para oír cada uno de estos programas.
-pub fn targets(wanted: &[String], game: u32) -> Result<Vec<(String, u32)>> {
-    let table = Table::now(started_before)?;
-    let sounding = || sessions().unwrap_or_default().iter().map(|s| s.0).collect();
-    Ok(table.targets(wanted, game, sounding))
-}
-
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Process {
     pid: u32,
@@ -152,8 +112,17 @@ struct Process {
     exe: String,
 }
 
+/// Los procesos que hay abiertos ahora.
+pub type Processes = Table<fn(u32, u32) -> bool>;
+
+impl Processes {
+    pub fn now() -> Result<Self> {
+        Self::read(started_before)
+    }
+}
+
 /// Todos los procesos y quién abrió a quién.
-struct Table<F> {
+pub struct Table<F> {
     all: HashMap<u32, Process>,
     /// ¿Es el primero más antiguo que el segundo? Windows reutiliza los números:
     /// si el que abrió a otro ya se ha cerrado, el suyo puede ser de cualquiera.
@@ -161,7 +130,7 @@ struct Table<F> {
 }
 
 impl<F: Fn(u32, u32) -> bool> Table<F> {
-    fn now(older: F) -> Result<Self> {
+    fn read(older: F) -> Result<Self> {
         let mut all = HashMap::new();
         // SAFETY: `entry` lleva su tamaño, como pide la función.
         unsafe {
@@ -210,13 +179,14 @@ impl<F: Fn(u32, u32) -> bool> Table<F> {
             .map(|p| p.pid)
     }
 
-    fn under(&self, pid: u32, top: u32) -> bool {
+    /// Si un proceso cuelga de otro, o es él mismo.
+    pub fn under(&self, pid: u32, top: u32) -> bool {
         self.line(pid).any(|p| p.pid == top)
     }
 
     /// Qué escuchar para oír cada programa y nada más. El juego va aparte y no
     /// puede sonar dos veces.
-    fn targets(
+    pub fn targets(
         &self,
         wanted: &[String],
         game: u32,
@@ -297,9 +267,7 @@ fn image(pid: u32) -> Option<PathBuf> {
 mod tests {
     use super::*;
 
-    type Real = fn(u32, u32) -> bool;
-
-    fn table(list: &[(u32, u32, &str)]) -> Table<Real> {
+    fn table(list: &[(u32, u32, &str)]) -> Processes {
         let all = list
             .iter()
             .map(|&(pid, parent, exe)| (pid, Process { pid, parent, exe: exe.into() }))
@@ -307,7 +275,7 @@ mod tests {
         Table { all, older: |_, _| true }
     }
 
-    fn found(t: &Table<Real>, wanted: &[&str], game: u32, sounding: &[u32]) -> Vec<u32> {
+    fn found(t: &Processes, wanted: &[&str], game: u32, sounding: &[u32]) -> Vec<u32> {
         let wanted: Vec<String> = wanted.iter().map(|s| (*s).into()).collect();
         t.targets(&wanted, game, || sounding.to_vec()).into_iter().map(|(_, pid)| pid).collect()
     }
@@ -381,7 +349,7 @@ mod tests {
 
     #[test]
     fn la_lista_de_verdad_se_puede_leer() {
-        let t = Table::now(started_before).unwrap();
+        let t = Processes::now().unwrap();
         let me = std::process::id();
         let exe = std::env::current_exe().unwrap();
         let name = exe.file_name().unwrap().to_string_lossy().to_lowercase();

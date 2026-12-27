@@ -72,6 +72,8 @@ cargo build --profile dist
 
 - En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas.
 - Elegir programas sueltos necesita la versión 2004 de Windows 10 o una posterior. En las anteriores se graba todo lo que suene.
+- Windows no deja escuchar por separado las llamadas, así que Eklypse las saca de lo que suena por tus altavoces. Tarda alrededor de un segundo en darse cuenta de que ha empezado una. Si hay dos a la vez por los mismos altavoces, se oyen las dos; y si esos altavoces no van a 48 kHz, todo lo que salga por ellos.
+- Si un juego trae su propio chat de voz, puede no oírse en el clip por la misma razón.
 - Con auriculares Bluetooth, Windows baja la calidad de lo que oyes mientras se usa su micrófono. Puedes elegir otro o apagar tu voz.
 - Hace falta un codificador de vídeo por hardware. Lo tienen casi todas las gráficas de la última década.
 - Para ver clips HEVC dentro de Eklypse, Windows necesita su extensión de vídeo HEVC.

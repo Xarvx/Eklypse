@@ -135,6 +135,8 @@ fn write_at(file: &File, buf: &[u8], at: u64) -> io::Result<()> {
 pub struct Ring {
     /// Cuánto tiempo conservar.
     keep: i64,
+    /// Final del clip pedido que aún no se ha podido guardar.
+    held: i64,
     spool: Option<Arc<Spool>>,
     open: Vec<u8>,
     /// Bloques cerrados; el primero tiene el número `first`.
@@ -166,6 +168,7 @@ impl Ring {
     pub fn new(keep: i64, spool: Option<Spool>) -> Self {
         Self {
             keep,
+            held: i64::MAX,
             spool: spool.map(Arc::new),
             open: Vec::with_capacity(BLOCK),
             blocks: VecDeque::new(),
@@ -239,8 +242,15 @@ impl Ring {
         Ok(())
     }
 
+    /// Hay pedido un clip que acaba en `to`: hasta guardarlo no se tira nada suyo.
+    /// `None` cuando ya no quede ninguno.
+    pub fn hold(&mut self, to: Option<i64>) {
+        self.held = to.unwrap_or(i64::MAX);
+    }
+
     /// Descarta grupos de imágenes enteros: siempre se empieza en una clave.
     fn expire(&mut self, now: i64) {
+        let now = now.min(self.held);
         while self.keys.get(1).is_some_and(|&second| second <= now - self.keep) {
             self.keys.pop_front();
         }
@@ -389,6 +399,19 @@ mod tests {
         assert_eq!(shot.packets.iter().find(|p| p.track == 0).unwrap().time, 12 * SECOND);
         assert_eq!(shot.packets.iter().filter(|p| p.track == 0).count(), 120);
         verify(&shot);
+    }
+
+    #[test]
+    fn esperar_para_guardar_no_se_come_el_principio() {
+        let mut ring = Ring::new(5 * SECOND, None);
+        fill(&mut ring, 0..600, 1000);
+        ring.hold(Some(10 * SECOND));
+        fill(&mut ring, 600..780, 1000);
+        let shot = ring.snapshot(5 * SECOND, 10 * SECOND).unwrap();
+        assert_eq!(shot.packets.iter().filter(|p| p.track == 0).count(), 300);
+        ring.hold(None);
+        fill(&mut ring, 780..781, 1000);
+        assert_eq!(ring.keys.front(), Some(&(8 * SECOND)), "luego sigue como siempre");
     }
 
     #[test]

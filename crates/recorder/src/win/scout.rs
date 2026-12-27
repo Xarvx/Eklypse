@@ -1,0 +1,399 @@
+//! El hilo que abre flujos y busca los programas elegidos. Las dos cosas tardan a
+//! veces, y quien mezcla el sonido no puede esperar.
+//!
+//! También comprueba que de cada programa llega lo que según Windows está sonando.
+//! Las llamadas no llegan, y hay que sacarlas de otra manera: ver `split`.
+
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::thread::{self, Thread};
+use std::time::{Duration, Instant};
+
+use anyhow::Result;
+
+use super::Runtime;
+use super::apps::{Processes, Sound};
+use super::call::Call;
+use super::outputs::{FAINT, Outputs, Session};
+use super::stream::{Input, Peak, Stream};
+
+/// Cada cuánto se mira si los programas elegidos se han abierto o cerrado.
+const LOOK: Duration = Duration::from_secs(5);
+/// Cada cuánto se comprueba que llega lo que suena.
+const CHECK: Duration = Duration::from_millis(250);
+/// Y cuando todo está en calma.
+const CALM: Duration = Duration::from_secs(1);
+/// Lo que tiene que llevar callada una llamada para darla por terminada.
+const OVER: Duration = Duration::from_secs(3);
+/// Lo que tarda, como mucho, quien mezcla en soltar un flujo que ya no hace falta.
+const RELEASE: Duration = Duration::from_millis(60);
+
+/// Encargos.
+pub enum Ask {
+    /// Abrir un flujo y entregarlo con este número.
+    Open(u32, Input),
+    /// Programas que hay que tener localizados a partir de ahora, y si también se
+    /// escucha el juego.
+    Apps(Vec<String>, bool),
+    /// Se han cerrado todos los flujos. No buscar más hasta que se vuelvan a pedir.
+    Rest,
+    /// El flujo de este proceso se ha roto.
+    Lost(u32),
+    /// Se ha roto el de la llamada.
+    Cut,
+}
+
+pub enum Find {
+    Opened(u32, Result<Stream>),
+    /// Un programa elegido, con su proceso.
+    App(String, u32, Stream),
+    /// Ese proceso ya no hay que escucharlo.
+    Gone(u32),
+    /// Ese programa está en una llamada. Por los mismos altavoces suenan también esos
+    /// procesos elegidos.
+    Call(String, Vec<u32>, Box<Call>),
+    /// Ahora los elegidos que suenan por ellos son estos.
+    Around(Vec<u32>),
+    /// Y también este otro, que nadie ha elegido.
+    Stranger(u32, Stream),
+    Left(u32),
+    /// La llamada ha terminado.
+    Hung,
+}
+
+/// Un programa elegido que está abierto.
+struct App {
+    exe: String,
+    pid: u32,
+    /// Lo que va llegando de él, y lo que había llegado en la vuelta anterior.
+    peak: Arc<Peak>,
+    before: f32,
+}
+
+/// Alguien que suena.
+struct Voice {
+    session: Session,
+    /// El proceso elegido al que pertenece.
+    owner: Option<u32>,
+    /// No pertenece a ninguno, y se lo puede escuchar sin traer a nadie más.
+    stranger: bool,
+    /// Lo que marcaba el medidor de Windows en la vuelta anterior.
+    level: f32,
+    /// Veces seguidas que marcaba y no ha llegado nada.
+    missing: u32,
+}
+
+/// La llamada que se está escuchando.
+struct Talk {
+    exe: String,
+    pid: u32,
+    output: Arc<str>,
+    /// Quién más suena por esos altavoces: los elegidos y los demás.
+    around: Vec<u32>,
+    strangers: Vec<u32>,
+    /// La última vez que sonaba.
+    heard: Instant,
+}
+
+struct Scout {
+    finds: Sender<Find>,
+    /// Hilo que recoge lo que se encuentra.
+    reader: Thread,
+    game: u32,
+    /// El juego se escucha aparte. Si no, es uno más.
+    playing: bool,
+    wanted: Vec<String>,
+    apps: Vec<App>,
+    /// Se han cerrado los flujos durante una pausa.
+    resting: bool,
+    outputs: Option<Outputs>,
+    voices: Vec<Voice>,
+    talk: Option<Talk>,
+    look: Instant,
+    check: Instant,
+}
+
+/// Atiende encargos hasta que no quede nadie que los haga. Mientras no haya que
+/// buscar ningún programa, duerme.
+pub fn run(asks: &Receiver<Ask>, finds: Sender<Find>, reader: Thread, game: u32) {
+    let _runtime = match Runtime::start() {
+        Ok(runtime) => runtime,
+        Err(e) => return log::error!("no se puede abrir el sonido: {e}"),
+    };
+    let mut scout = Scout {
+        finds,
+        reader,
+        game,
+        playing: false,
+        wanted: Vec::new(),
+        apps: Vec::new(),
+        resting: false,
+        outputs: None,
+        voices: Vec::new(),
+        talk: None,
+        look: Instant::now(),
+        check: Instant::now(),
+    };
+    loop {
+        let ask = if scout.wanted.is_empty() {
+            asks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            let next = scout.look.min(scout.check);
+            asks.recv_timeout(next.saturating_duration_since(Instant::now()))
+        };
+        match ask {
+            Ok(ask) => scout.attend(ask),
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => scout.watch(),
+        }
+    }
+}
+
+impl Scout {
+    fn tell(&self, find: Find) {
+        let _ = self.finds.send(find);
+        self.reader.unpark();
+    }
+
+    fn attend(&mut self, ask: Ask) {
+        match ask {
+            Ask::Open(ticket, input) => {
+                if let Input::Process(pid) = input {
+                    self.free(pid);
+                }
+                self.tell(Find::Opened(ticket, Stream::open(&input)));
+            }
+            Ask::Lost(pid) => self.apps.retain(|app| app.pid != pid),
+            Ask::Cut => {
+                self.forget();
+                self.look = Instant::now();
+            }
+            Ask::Rest => {
+                self.wanted.clear();
+                self.resting = true;
+            }
+            Ask::Apps(list, game) => {
+                self.apps.retain(|app| list.contains(&app.exe));
+                self.talk = self.talk.take().filter(|talk| list.contains(&talk.exe));
+                (self.wanted, self.playing) = (list, game);
+                self.look = Instant::now();
+                // Lo normal es que sigan siendo los mismos: buscarlos antes de abrirlos
+                // dejaría un hueco el doble de largo.
+                if std::mem::take(&mut self.resting) {
+                    for app in std::mem::take(&mut self.apps) {
+                        self.open(app.exe, app.pid);
+                    }
+                    self.call();
+                }
+            }
+        }
+    }
+
+    /// La llamada ha fallado, y puede que los altavoces ya no estén: hay que mirarlo
+    /// todo otra vez.
+    fn forget(&mut self) {
+        self.talk = None;
+        self.voices.clear();
+        self.outputs = None;
+    }
+
+    /// Si ese proceso se escuchaba solo para quitarlo de la llamada, deja de hacerlo:
+    /// Windows no permite escuchar al mismo dos veces.
+    fn free(&mut self, pid: u32) {
+        let Some(talk) = &mut self.talk else { return };
+        if let Some(place) = talk.strangers.iter().position(|other| *other == pid) {
+            talk.strangers.swap_remove(place);
+            self.tell(Find::Left(pid));
+            thread::sleep(RELEASE);
+        }
+    }
+
+    /// Empieza a escuchar un programa. Dice si se ha podido.
+    fn open(&mut self, exe: String, pid: u32) -> bool {
+        self.free(pid);
+        match Stream::open(&Input::Process(pid)) {
+            Ok(stream) => {
+                let peak = stream.peak.clone();
+                self.tell(Find::App(exe.clone(), pid, stream));
+                self.apps.push(App { exe, pid, peak, before: 0.0 });
+                true
+            }
+            Err(e) => {
+                log::debug!("{exe} no se deja escuchar: {e:#}");
+                false
+            }
+        }
+    }
+
+    fn watch(&mut self) {
+        let now = Instant::now();
+        let news = self.outputs.as_ref().is_some_and(Outputs::news);
+        if news || now >= self.look {
+            self.look = now + LOOK;
+            if let Err(e) = self.search(news) {
+                log::debug!("no se pudieron buscar los programas: {e:#}");
+            }
+        }
+        if now >= self.check {
+            self.check = now + if self.listen() { CHECK } else { CALM };
+        }
+    }
+
+    /// Busca los programas elegidos y quién suena. `news` si hay alguien nuevo.
+    fn search(&mut self, news: bool) -> Result<()> {
+        let table = Processes::now()?;
+        let mut outputs = match self.outputs.take() {
+            Some(outputs) => outputs,
+            None => Outputs::new()?,
+        };
+        if outputs.look()? || news {
+            let voice = |session| {
+                let (owner, stranger) = (None, false);
+                Voice { session, owner, stranger, level: 0.0, missing: 0 }
+            };
+            self.voices = outputs.sessions().into_iter().map(voice).collect();
+        }
+        self.outputs = Some(outputs);
+        let sounding = || self.voices.iter().map(|v| v.session.pid).collect();
+        let found = table.targets(&self.wanted, self.game, sounding);
+        let known = |list: &[App], (exe, pid): &(String, u32)| {
+            list.iter().any(|app| app.pid == *pid && app.exe == *exe)
+        };
+        for app in std::mem::take(&mut self.apps) {
+            if found.iter().any(|(exe, pid)| app.pid == *pid && app.exe == *exe) {
+                self.apps.push(app);
+            } else {
+                self.tell(Find::Gone(app.pid));
+            }
+        }
+        for target in found {
+            if !known(&self.apps, &target) && self.open(target.0.clone(), target.1) {
+                log::info!("también se oye {}", target.0);
+            }
+        }
+        let game = self.playing.then_some(self.game);
+        let ours: Vec<u32> = self.apps.iter().map(|app| app.pid).chain(game).collect();
+        let sounding = self.voices.iter().map(|v| v.session.pid);
+        let all: Vec<u32> = sounding.chain(ours.iter().copied()).collect();
+        for voice in &mut self.voices {
+            let pid = voice.session.pid;
+            voice.owner = ours.iter().copied().find(|top| table.under(pid, *top));
+            // Quien ha abierto a otro que también suena los traería a los dos.
+            let alone = !all.iter().any(|other| *other != pid && table.under(*other, pid));
+            voice.stranger = voice.owner.is_none() && alone;
+        }
+        self.look_around();
+        Ok(())
+    }
+
+    /// Quién suena por unos altavoces: los elegidos y los demás.
+    fn who(&self, output: &str) -> (Vec<u32>, Vec<u32>) {
+        let here = || self.voices.iter().filter(|v| *v.session.output == *output);
+        let tidy = |mut list: Vec<u32>| {
+            list.sort_unstable();
+            list.dedup();
+            list
+        };
+        let on = |v: &&Voice| v.stranger && v.session.sound() > Sound::Never;
+        let strangers = here().filter(on).map(|v| v.session.pid).collect();
+        (tidy(here().filter_map(|v| v.owner).collect()), tidy(strangers))
+    }
+
+    /// Cuenta quién más suena por los altavoces de la llamada, si ha cambiado.
+    fn look_around(&mut self) {
+        let Some(talk) = &self.talk else { return };
+        let (around, strangers) = self.who(&talk.output);
+        if around != talk.around {
+            self.tell(Find::Around(around.clone()));
+        }
+        for pid in talk.strangers.iter().filter(|pid| !strangers.contains(pid)) {
+            self.tell(Find::Left(*pid));
+        }
+        for pid in strangers.iter().filter(|pid| !talk.strangers.contains(pid)) {
+            match Stream::open(&Input::Process(*pid)) {
+                Ok(stream) => self.tell(Find::Stranger(*pid, stream)),
+                Err(e) => log::debug!("no se podrá quitar de la llamada el programa {pid}: {e:#}"),
+            }
+        }
+        if let Some(talk) = &mut self.talk {
+            (talk.around, talk.strangers) = (around, strangers);
+        }
+    }
+
+    /// Comprueba que de los programas elegidos llega lo que está sonando, o sigue la
+    /// llamada si ya se sabe que hay una. Dice si conviene volver pronto.
+    fn listen(&mut self) -> bool {
+        if self.talk.is_some() {
+            self.keep_up();
+            return true;
+        }
+        let mut playing = false;
+        let mut found = None;
+        for app in &mut self.apps {
+            // Lo que marca el medidor puede llegar una vuelta más tarde.
+            let now = app.peak.take();
+            let heard = now.max(std::mem::replace(&mut app.before, now));
+            for voice in self.voices.iter_mut().filter(|v| v.owner == Some(app.pid)) {
+                let on = voice.session.sound() == Sound::Playing;
+                playing |= on;
+                let level = if on { voice.session.level() } else { 0.0 };
+                let level = std::mem::replace(&mut voice.level, level);
+                if level > FAINT {
+                    voice.missing = if level > heard * 4.0 { voice.missing + 1 } else { 0 };
+                }
+                if voice.missing > 1 {
+                    voice.missing = 0;
+                    found = Some((app.exe.clone(), app.pid, voice.session.output.clone()));
+                }
+            }
+        }
+        if let Some((exe, pid, output)) = found {
+            log::info!("{exe} está en una llamada");
+            let (around, strangers, heard) = (Vec::new(), Vec::new(), Instant::now());
+            self.talk = Some(Talk { exe, pid, output, around, strangers, heard });
+            self.call();
+        }
+        playing
+    }
+
+    /// Sigue la llamada en curso.
+    fn keep_up(&mut self) {
+        let Some(talk) = &mut self.talk else { return };
+        let theirs = |v: &&Voice| v.owner == Some(talk.pid) && v.session.sound() == Sound::Playing;
+        let mut outputs = self.voices.iter().filter(theirs).map(|v| &v.session.output).peekable();
+        // Al cambiar de auriculares, el programa se pasa a los nuevos.
+        let moved = outputs.peek().is_some();
+        let on = outputs.any(|output| *output == talk.output);
+        if on {
+            talk.heard = Instant::now();
+        }
+        if talk.heard.elapsed() > OVER || moved && !on {
+            log::info!("la llamada de {} ha terminado", talk.exe);
+            self.talk = None;
+            self.tell(Find::Hung);
+        } else {
+            self.look_around();
+        }
+    }
+
+    /// Abre lo que hace falta para oír la llamada.
+    fn call(&mut self) {
+        let Some((exe, output)) = self.talk.as_ref().map(|t| (t.exe.clone(), t.output.clone()))
+        else {
+            return;
+        };
+        let (around, strangers) = self.who(&output);
+        match Call::open(&output, &around, &strangers) {
+            Ok(call) => {
+                self.tell(Find::Call(exe, around.clone(), Box::new(call)));
+                if let Some(talk) = &mut self.talk {
+                    (talk.around, talk.strangers) = (around, strangers);
+                }
+            }
+            Err(e) => {
+                log::warn!("la llamada no se deja escuchar: {e:#}");
+                self.forget();
+            }
+        }
+    }
+}

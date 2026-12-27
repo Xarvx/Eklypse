@@ -52,12 +52,27 @@ Un solo hilo mueve el vídeo. Aprende el ritmo del juego para despertar justo de
 
 Muchos se reparten en varios procesos y el que suena no es el que se ve. Windows deja escuchar un proceso con todo lo que cuelga de él, así que se busca el que está arriba del todo. Si ese programa ha abierto el juego, como hacen las tiendas, se escuchan solo sus procesos que suenan: con él entero, el juego se oiría dos veces.
 
+### Las llamadas
+
+Al escuchar un proceso, Windows entrega en silencio todo lo que este marque como «comunicaciones». Es justo lo que hacen los programas de llamadas, así que de ellos no llegaría nada. Donde sí está la llamada es en lo que sale por los altavoces, revuelta con lo demás.
+
+De modo que se saca por descarte. Mientras haya una llamada se escuchan también esos altavoces y cada programa que suene por ellos, y a lo primero se le resta lo segundo. Todo viene del mismo motor de audio y coincide muestra a muestra: de lo restado no queda ni rastro.
+
+1. `recorder/src/win/scout.rs` compara lo que llega de cada programa elegido con lo que marca su medidor en el mezclador de Windows. Si suena y no llega, es que está en una llamada.
+2. `recorder/src/split.rs` averigua qué muestra de cada flujo corresponde a cuál de la salida. Cada programa tiene su propio desfase, que cambia al abrir el flujo y luego ya no se mueve. Se busca comparando los cambios bruscos de las dos ondas, y vale aunque la voz suene mucho más. Mientras tanto se retiene el sonido, sin perderlo.
+3. Si no hay forma de encajarlos, por ejemplo con altavoces que no van a 48 kHz, se graba todo lo que salga por ellos y se calla lo que ya iba dentro. Nada suena dos veces.
+
+`split.rs` no llama al sistema: se prueba con un motor de audio de mentira que se equivoca en lo mismo que el de verdad.
+
 ### Lo que Windows no cuenta
 
 - `AcquireNextFrame` bloquea la GPU para todo el proceso mientras espera. Si se le deja esperar, el codificador se queda sin sitio y el clip va a tirones. Se llama sin espera y se duerme fuera.
 - Del sonido de un proceso se guardan 30 ms, se pida lo que se pida. Hay que leerlo cada 15.
 - Parar dos veces seguidas ese sonido lo deja mudo para siempre, sin dar error.
 - Y si se para una vez y se reanuda, primero sale lo viejo que quedaba en cola y todo lo demás llega ya 25 ms tarde. Por eso en las pausas se cierra y se vuelve a abrir, que cuesta un milisegundo.
+- El mismo proceso no se puede escuchar dos veces a la vez desde el mismo programa: el segundo intento da «error catastrófico».
+- Se puede escuchar a todos los procesos de golpe, pero dentro de ese flujo cada uno va con un desfase distinto. Para restarlos hay que pedirlos de uno en uno.
+- Si los altavoces no tienen volumen propio, lo que se escucha de ellos ya viene bajado, y corrido 64 muestras.
 - Con varias pistas de sonido, el reproductor de Windows hace sonar la última y los demás la primera. La mezcla va en las dos puntas del índice, sin copiar los datos.
 
 ## Aviso sobre el juego

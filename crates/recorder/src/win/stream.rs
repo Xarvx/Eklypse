@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result};
 use windows::Win32::Foundation::{E_ACCESSDENIED, PROPERTYKEY};
+use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
 use windows::Win32::Media::Audio::*;
 use windows::Win32::System::Com::StructuredStorage::*;
 use windows::Win32::System::Com::*;
@@ -35,6 +36,8 @@ pub enum Input {
     Process(u32),
     /// Todo lo que suena en el equipo.
     System,
+    /// Lo que sale por unos altavoces concretos.
+    Output(String),
     /// Por identificador; vacío es el predeterminado.
     Microphone(String),
 }
@@ -44,6 +47,27 @@ pub struct Stream {
     client: IAudioClient,
     capture: IAudioCaptureClient,
     running: bool,
+    /// Lo que va llegando.
+    pub peak: Arc<Peak>,
+    /// El volumen de los altavoces, si cambia lo que se escucha.
+    knob: Option<IAudioEndpointVolume>,
+}
+
+/// Lo más fuerte que ha sonado algo desde la última vez que se preguntó.
+#[derive(Default)]
+pub struct Peak(AtomicU32);
+
+impl Peak {
+    fn hear(&self, sound: &[Stereo]) {
+        let peak = sound.as_flattened().iter().fold(0.0f32, |p, s| p.max(s.abs()));
+        // Los bits de un `f32` sin signo ordenan igual que el número.
+        self.0.fetch_max(peak.to_bits(), Ordering::Relaxed);
+    }
+
+    /// De 0 a 1.
+    pub fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+    }
 }
 
 // SAFETY: se abre en un hilo y se lee en otro, ambos en el apartamento multihilo
@@ -52,10 +76,17 @@ unsafe impl Send for Stream {}
 
 impl Stream {
     pub fn open(input: &Input) -> Result<Self> {
+        let mut knob = None;
         let client = match input {
             Input::Process(pid) => open_process(*pid)?,
+            Input::Output(id) => {
+                let device = device(id)?;
+                knob = volume_of(&device)?;
+                // SAFETY: llamada COM corriente.
+                unsafe { device.Activate(CLSCTX_ALL, None)? }
+            }
             Input::Microphone(id) if !id.is_empty() => open_microphone(id)?,
-            _ => open_default(input)?,
+            Input::Microphone(_) | Input::System => open_default(input)?,
         };
         let format = WAVEFORMATEX {
             wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
@@ -77,7 +108,7 @@ impl Stream {
             client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND / 2, 0, &format, None)?;
             let capture = client.GetService()?;
             client.Start()?;
-            Ok(Self { client, capture, running: true })
+            Ok(Self { client, capture, running: true, peak: Arc::default(), knob })
         }
     }
 
@@ -120,12 +151,28 @@ impl Stream {
                         done += count;
                     }
                 } else {
-                    sink(at, std::slice::from_raw_parts(data.cast(), frames as usize));
+                    let sound = std::slice::from_raw_parts(data.cast(), frames as usize);
+                    self.peak.hear(sound);
+                    sink(at, sound);
                 }
                 self.capture.ReleaseBuffer(frames)?;
             }
         }
         Ok(())
+    }
+
+    /// Lo que han bajado el sonido los altavoces antes de poder escucharlo: 1 si no
+    /// lo han tocado.
+    pub fn volume(&self) -> f32 {
+        let Some(knob) = &self.knob else { return 1.0 };
+        // SAFETY: consultas corrientes.
+        let level = unsafe {
+            match knob.GetMute() {
+                Ok(muted) if muted.as_bool() => return 0.0,
+                _ => knob.GetMasterVolumeLevel(),
+            }
+        };
+        level.map_or(1.0, |level| 10f32.powf(level / 20.0))
     }
 }
 
@@ -210,19 +257,34 @@ fn open_default(input: &Input) -> Result<IAudioClient> {
     unsafe { activate(name, None) }
 }
 
+/// Un dispositivo por su identificador, esté o no enchufado.
+fn device(id: &str) -> Result<IMMDevice> {
+    // SAFETY: llamadas COM con cadenas que viven durante la llamada.
+    unsafe {
+        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+        Ok(all.GetDevice(&HSTRING::from(id))?)
+    }
+}
+
 /// Un micrófono concreto o, si está desenchufado, el predeterminado.
 fn open_microphone(id: &str) -> Result<IAudioClient> {
-    let id = HSTRING::from(id);
-    // SAFETY: llamadas COM con cadenas que viven durante la llamada.
-    let chosen = unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        all.GetDevice(&id)
-            .and_then(|d| if d.GetState()? == DEVICE_STATE_ACTIVE { Ok(Some(d)) } else { Ok(None) })
-    };
-    match chosen {
-        // SAFETY: ídem.
-        Ok(Some(device)) => Ok(unsafe { device.Activate(CLSCTX_ALL, None)? }),
+    match device(id) {
+        // SAFETY: llamadas COM corrientes.
+        Ok(device) if unsafe { device.GetState() }.is_ok_and(|s| s == DEVICE_STATE_ACTIVE) => {
+            Ok(unsafe { device.Activate(CLSCTX_ALL, None)? })
+        }
         _ => open_default(&Input::Microphone(String::new())),
+    }
+}
+
+/// El volumen de unos altavoces, si no lo tienen ellos mismos. Entonces lo aplica
+/// Windows, y antes de dejar escuchar lo que sale.
+fn volume_of(device: &IMMDevice) -> Result<Option<IAudioEndpointVolume>> {
+    // SAFETY: llamadas COM corrientes.
+    unsafe {
+        let knob: IAudioEndpointVolume = device.Activate(CLSCTX_ALL, None)?;
+        let theirs = knob.QueryHardwareSupport()? & ENDPOINT_HARDWARE_SUPPORT_VOLUME != 0;
+        Ok((!theirs).then_some(knob))
     }
 }
 
@@ -271,8 +333,10 @@ fn list_microphones() -> Result<Vec<Device>> {
     }
 }
 
-unsafe fn take_string(text: PWSTR) -> String {
-    // SAFETY: lo garantiza quien llama: cadena válida asignada por COM.
+/// # Safety
+/// Tiene que ser una cadena válida asignada por COM.
+pub unsafe fn take_string(text: PWSTR) -> String {
+    // SAFETY: lo garantiza quien llama.
     unsafe {
         let out = text.to_string().unwrap_or_default();
         CoTaskMemFree(Some(text.0.cast_const().cast()));
@@ -286,8 +350,7 @@ pub struct Ear(Arc<Heard>);
 
 #[derive(Default)]
 struct Heard {
-    /// Los bits de un `f32` sin signo, que ordenan igual que el número.
-    peak: AtomicU32,
+    peak: Peak,
     closed: AtomicBool,
 }
 
@@ -312,10 +375,7 @@ impl Ear {
         let end = Instant::now() + Duration::from_secs(30);
         while Instant::now() < end {
             let Some(heard) = link.upgrade() else { break };
-            stream.read(|_, data| {
-                let peak = data.as_flattened().iter().fold(0.0f32, |p, s| p.max(s.abs()));
-                heard.peak.fetch_max(peak.to_bits(), Ordering::Relaxed);
-            })?;
+            stream.read(|_, sound| heard.peak.hear(sound))?;
             drop(heard);
             thread::sleep(Duration::from_millis(30));
         }
@@ -325,7 +385,7 @@ impl Ear {
     /// Lo más fuerte que ha sonado desde la última vez, de 0 a 1. `None` si ya no
     /// se escucha.
     pub fn peak(&self) -> Option<f32> {
-        let peak = f32::from_bits(self.0.peak.swap(0, Ordering::Relaxed));
+        let peak = self.0.peak.take();
         (!self.0.closed.load(Ordering::Relaxed)).then_some(peak)
     }
 }

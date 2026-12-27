@@ -8,6 +8,7 @@ mod mix;
 mod nal;
 mod ring;
 mod save;
+mod split;
 
 #[cfg(windows)]
 mod win;

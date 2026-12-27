@@ -20,6 +20,11 @@
 //! El sonido: `micro=si programas=uno.exe,otro.exe pistas=si` dicen qué se oye.
 //! `voces=si` abre además dos programas que emiten un tono cada uno, los enciende
 //! y los apaga a mitad del clip y comprueba qué se oye en cada pista.
+//! `llamada=si` abre uno que está en una llamada, que Windows no deja escuchar, y
+//! otro que no se ha elegido: solo puede oírse el primero. Con `llamada=otros` el
+//! segundo suena por otros altavoces.
+//! `altavoces=1` hace sonar todo eso por los segundos de la lista de Windows. Si son
+//! virtuales, no se oye nada.
 
 #[cfg(not(windows))]
 fn main() {
@@ -31,7 +36,10 @@ fn main() -> anyhow::Result<()> {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("ventana") => stage::run(),
-        Some("tono") => stage::sing(args.next().and_then(|a| a.parse().ok()).unwrap_or(1000.0)),
+        Some("tono") => {
+            let pitch = args.next().and_then(|a| a.parse().ok()).unwrap_or(1000.0);
+            stage::sing(pitch, args.next().as_deref().unwrap_or_default())
+        }
         _ => bench::run(),
     }
 }
@@ -41,7 +49,7 @@ fn main() -> anyhow::Result<()> {
 mod stage {
     use std::io::Write as _;
 
-    use anyhow::Result;
+    use anyhow::{Context as _, Result};
     use windows::Win32::Foundation::*;
     use windows::Win32::Graphics::Dwm::DwmFlush;
     use windows::Win32::Graphics::Gdi::*;
@@ -56,6 +64,8 @@ mod stage {
     pub const BIT: i32 = 40;
     pub const BITS: i32 = 16;
     pub const FLASH_TOP: i32 = 200;
+    /// Opción que dice por dónde suena todo.
+    pub const SPEAKERS: &str = "altavoces=";
 
     fn seconds() -> f64 {
         let (mut t, mut f) = (0, 0);
@@ -129,7 +139,7 @@ mod stage {
                 // Un tono de 1 kHz muy flojo mientras dura el destello.
                 let loud = if hidden { 0.002 } else { 0.01 };
                 let beep = |at: f64| if at.fract() < 0.1 { loud } else { 0.0 };
-                if let Err(e) = play(1000.0, beep) {
+                if let Err(e) = play(1000.0, "", beep) {
                     eprintln!("sin sonido de prueba: {e}");
                 }
             });
@@ -219,18 +229,41 @@ mod stage {
     }
 
     /// Hace de otro programa: un tono continuo que casi no se oye.
-    pub fn sing(pitch: f64) -> Result<()> {
+    pub fn sing(pitch: f64, how: &str) -> Result<()> {
         leave_with_the_bench();
-        play(pitch, |_| 0.002)
+        play(pitch, how, |_| 0.002)
     }
 
-    /// Un tono con el volumen que toque en cada instante.
-    fn play(pitch: f64, volume: impl Fn(f64) -> f32) -> Result<()> {
+    /// Un tono con el volumen que toque en cada instante. Puede ser una «llamada» o
+    /// sonar por «otros» altavoces.
+    fn play(pitch: f64, how: &str, volume: impl Fn(f64) -> f32) -> Result<()> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
-            let client: IAudioClient = device.Activate(CLSCTX_ALL, None)?;
+            let mut device = all.GetDefaultAudioEndpoint(eRender, eConsole)?;
+            let devices = all.EnumAudioEndpoints(eRender, DEVICE_STATE_ACTIVE)?;
+            let place = std::env::args().find_map(|a| a.strip_prefix(SPEAKERS)?.parse().ok());
+            if let Some(place) = place {
+                device = devices.Item(place)?;
+            }
+            if how == "otros" {
+                let main = device.GetId()?.to_string()?;
+                let mut rest = (0..devices.GetCount()?).filter_map(|i| devices.Item(i).ok());
+                let other = |d: &IMMDevice| {
+                    d.GetId().is_ok_and(|id| id.to_string().is_ok_and(|id| id != main))
+                };
+                device = rest.find(other).context("no hay otros altavoces")?;
+            }
+            let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None)?;
+            if how == "llamada" {
+                client.SetClientProperties(&AudioClientProperties {
+                    cbSize: size_of::<AudioClientProperties>() as u32,
+                    // Windows la calla igual que a una llamada, pero sin bajar el
+                    // volumen de lo que esté oyendo quien use el equipo.
+                    eCategory: AudioCategory_GameChat,
+                    ..Default::default()
+                })?;
+            }
             let format = WAVEFORMATEX {
                 wFormatTag: 3,
                 nChannels: 2,
@@ -248,6 +281,9 @@ mod stage {
             let rate = clock.GetFrequency()? as f64;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
+            // Algo de ruido: un tono limpio se repite, y no se sabría qué momento es
+            // cuál.
+            let mut noise = std::process::id();
             let mut written = 0u64;
             loop {
                 let free = size - client.GetCurrentPadding()?;
@@ -261,7 +297,11 @@ mod stage {
                     let turns = (written as f64 + f64::from(i)) / 48_000.0 * pitch;
                     let wave = (turns.fract() * std::f64::consts::TAU).sin() as f32;
                     let loud = volume(heard + f64::from(i) / 48_000.0);
-                    *data.add(i as usize) = [wave * loud; 2];
+                    noise ^= noise << 13;
+                    noise ^= noise >> 17;
+                    noise ^= noise << 5;
+                    let rough = noise as f32 / u32::MAX as f32 - 0.5;
+                    *data.add(i as usize) = [(wave + rough) * loud; 2];
                 }
                 written += u64::from(free);
                 render.ReleaseBuffer(free, 0)?;
@@ -293,20 +333,27 @@ mod bench {
     };
     use windows::core::{BOOL, HSTRING, PWSTR};
 
-    use super::stage::{BIT, BITS, FLASH_TOP};
+    use super::stage::{BIT, BITS, FLASH_TOP, SPEAKERS};
 
-    /// Los tonos de `voces=si`, lejos entre sí y del pitido de la ventana.
+    /// Los otros programas, con tonos lejos entre sí y del pitido de la ventana.
     const VOICES: [(&str, f64); 2] = [("banco-voz-1.exe", 700.0), ("banco-voz-2.exe", 1900.0)];
+    /// Los tonos que se buscan: los de los programas y el pitido.
+    const TONES: [f64; 3] = [VOICES[0].1, VOICES[1].1, 1000.0];
 
     struct Stage(Child);
 
+    /// La opción de los altavoces, tal como se ha pedido.
+    fn speakers() -> Option<String> {
+        std::env::args().find(|a| a.starts_with(SPEAKERS))
+    }
+
     /// Abre una copia del banco con otro nombre, que Windows ve como otro programa.
-    fn singer(folder: &Path, (name, pitch): (&str, f64)) -> Result<Stage> {
+    fn singer(folder: &Path, (name, pitch): (&str, f64), how: &str) -> Result<Stage> {
         let copy = folder.join(name);
         std::fs::create_dir_all(folder)?;
         std::fs::copy(std::env::current_exe()?, &copy)?;
         let mut command = Command::new(copy);
-        command.args(["tono", &pitch.to_string()]).stdin(Stdio::piped());
+        command.args(["tono", &pitch.to_string(), how]).args(speakers()).stdin(Stdio::piped());
         Ok(Stage(command.spawn()?))
     }
 
@@ -382,6 +429,9 @@ mod bench {
             unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE)? };
             let path = PathBuf::from(path);
             let bytes = std::fs::metadata(&path)?.len();
+            for (name, track) in tracks(&path)? {
+                println!("pista «{name}»: {track}");
+            }
             let clip =
                 SavedClip { path, game: String::new(), seconds: 1.0, bytes, recording: false };
             return check("archivo", &clip, fps, true);
@@ -398,7 +448,7 @@ mod bench {
             (None, window, pid)
         } else {
             let mut command = Command::new(std::env::current_exe()?);
-            command.arg("ventana").stdin(Stdio::piped()).stdout(Stdio::piped());
+            command.arg("ventana").args(speakers()).stdin(Stdio::piped()).stdout(Stdio::piped());
             if get("cambio") == "si" {
                 command.arg(format!("{}", f64::from(seconds) / 2.0));
             }
@@ -444,7 +494,13 @@ mod bench {
         let mut singers = Vec::new();
         if voices {
             apps.extend(VOICES.map(|(name, _)| AppSound::new(name, "")));
-            singers.push(singer(&folder, VOICES[0])?);
+            singers.push(singer(&folder, VOICES[0], "")?);
+        }
+        let call = get("llamada");
+        if !call.is_empty() {
+            apps.push(AppSound::new(VOICES[0].0, ""));
+            singers.push(singer(&folder, VOICES[0], "llamada")?);
+            singers.push(singer(&folder, VOICES[1], if call == "otros" { call } else { "" })?);
         }
         let mut job = Job {
             window,
@@ -456,7 +512,7 @@ mod bench {
             capture,
             audio: Audio {
                 mic: get("micro") == "si",
-                separate: voices || get("pistas") == "si",
+                separate: voices || !call.is_empty() || get("pistas") == "si",
                 apps,
                 ..Audio::default()
             },
@@ -506,11 +562,12 @@ mod bench {
         orders.send(Order::Record(true))?;
         let (cpu0, t0) = (cpu(), Instant::now());
         if voices {
-            // El segundo se abre con la captura en marcha y a los tres cuartos se
-            // apaga el primero y se le dobla el volumen a ese.
+            // El segundo se abre con el clip ya empezado y a los tres cuartos se apaga
+            // el primero y se le dobla el volumen a ese.
             let part = Duration::from_secs(1 + u64::from(seconds)) / 4;
-            singers.push(singer(&folder, VOICES[1])?);
-            std::thread::sleep(part * 3);
+            std::thread::sleep(part * 7 / 4);
+            singers.push(singer(&folder, VOICES[1], "")?);
+            std::thread::sleep(part * 5 / 4);
             let apps = &mut job.audio.apps;
             let last = apps.len() - 1;
             (apps[last - 1].on, apps[last].volume) = (false, 2.0);
@@ -582,7 +639,11 @@ mod bench {
         for (name, track) in &heard {
             println!("pista «{name}»: {track}");
         }
-        let result = result.and_then(|()| if voices { chosen(&heard) } else { Ok(()) });
+        let result = result.and_then(|()| match call {
+            "" if voices => chosen(&heard),
+            "" => Ok(()),
+            _ => called(&heard),
+        });
         // Lo que ha estado sin ventana, más lo que se tarda en verlo, no llega a 3 s.
         let (long, whole) = (recording.seconds, seconds as f32 + 2.0);
         ensure!(!hides || long > whole - 3.0, "de {whole} s solo se han grabado {long:.1}");
@@ -708,8 +769,7 @@ mod bench {
         };
         let flashes = edges(frames.iter().map(|f| (f.time, f.flash)).collect());
         // En la mezcla, las voces tapan los pitidos.
-        let game = std::env::args().any(|a| a == "voces=si").then(|| alone(&clip.path, 1));
-        let sound = match game.transpose()?.flatten() {
+        let sound = match alone(&clip.path, 1)? {
             Some((_, copy)) => audio(&copy)?,
             None => audio(&clip.path)?,
         };
@@ -751,29 +811,28 @@ mod bench {
         /// Volumen en decibelios.
         level: Vec<f64>,
         /// Fuerza de cada uno de los tonos de prueba.
-        tones: Vec<[f64; 2]>,
+        tones: Vec<[f64; 3]>,
         /// Silencio más largo desde que se oye algo hasta que se deja de oír, en ms.
         hole: usize,
     }
 
-    impl std::fmt::Display for Heard {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    impl Heard {
+        /// Volumen que no se pasa durante esa parte del tiempo.
+        fn at(&self, part: f64) -> f64 {
             let mut sorted = self.level.clone();
             sorted.sort_by(f64::total_cmp);
-            let at =
-                |q: f64| sorted.get((sorted.len() as f64 * q) as usize).copied().unwrap_or(-120.0);
-            let time = self.level.len() as f64 / 2.0;
-            write!(
-                f,
-                "{time:.1} s, de {:.0} a {:.0} dB (lo normal, {:.0})",
-                at(0.0),
-                at(0.99),
-                at(0.5)
-            )
+            sorted.get((sorted.len() as f64 * part) as usize).copied().unwrap_or(-120.0)
         }
     }
 
-    /// Mide todas las pistas de sonido. Solo números: ni se oye ni se guarda nada.
+    impl std::fmt::Display for Heard {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let time = self.level.len() as f64 / 2.0;
+            let (low, high, usual) = (self.at(0.0), self.at(0.99), self.at(0.5));
+            write!(f, "{time:.1} s, de {low:.0} a {high:.0} dB (lo normal, {usual:.0})")
+        }
+    }
+
     /// Copia una pista de sonido a un archivo para ella sola: Windows las numera a
     /// su manera. `None` si no hay tantas.
     fn alone(path: &Path, which: usize) -> Result<Option<(String, PathBuf)>> {
@@ -792,6 +851,7 @@ mod bench {
         Ok(Some((name, copy)))
     }
 
+    /// Mide todas las pistas de sonido. Solo números: ni se oye ni se guarda nada.
     fn tracks(path: &Path) -> Result<Vec<(String, Heard)>> {
         let mut out = Vec::new();
         while let Some((name, alone)) = alone(path, out.len())? {
@@ -815,7 +875,7 @@ mod bench {
                 // Por trozos cortos: al ajustar los relojes el tono se desvía un pelo
                 // y en uno largo se anularía a sí mismo.
                 let parts = half.as_chunks::<2_400>().0;
-                heard.tones.push(VOICES.map(|(_, pitch)| {
+                heard.tones.push(TONES.map(|pitch| {
                     let strength = |part: &[f64; 2_400]| {
                         let turn = |n: usize| n as f64 / 48_000.0 * pitch * std::f64::consts::TAU;
                         let sum = |wave: fn(f64) -> f64| -> f64 {
@@ -868,6 +928,46 @@ mod bench {
         };
         ensure!(turns(first, 0) == 1, "la primera voz llega cortada");
         ensure!(turns(second, 1) == 1, "la segunda voz llega cortada");
+        Ok(())
+    }
+
+    /// Comprueba que la llamada se oye siempre y que no trae nada de lo que no se ha
+    /// elegido.
+    fn called(tracks: &[(String, Heard)]) -> Result<()> {
+        let find = |name: &str| {
+            tracks.iter().find(|t| t.0 == name).map(|t| &t.1).context("falta una pista")
+        };
+        let (mix, game) = (find("Mezcla")?, find("Juego")?);
+        let call = find(VOICES[0].0.trim_end_matches(".exe"))?;
+        let show = |heard: &Heard, i: usize| -> String {
+            heard.tones.iter().map(|t| format!("{:.2} ", t[i] * 1e3)).collect()
+        };
+        println!("  la llamada, en su pista: {}", show(call, 0));
+        println!("  la llamada, en la mezcla: {}", show(mix, 0));
+        println!("  lo no elegido, en la mezcla: {}", show(mix, 1));
+        println!("  la pausa le quita {} ms", call.hole);
+        let n = call.tones.len().min(mix.tones.len()) - 1;
+        ensure!(n > 8, "las pistas son muy cortas");
+        if call.at(0.5) > -45.0 {
+            println!("  hay otra llamada, de verdad, que tapa los tonos: no se comprueba más");
+            return Ok(());
+        }
+        for (name, heard) in [("su pista", call), ("la mezcla", mix)] {
+            let quiet = heard.tones[..n].iter().filter(|t| t[0] < 0.0012).count();
+            // La costura de la pausa puede dejar medio segundo a medias.
+            ensure!(quiet <= 1, "la llamada falta en {name} {quiet} veces");
+        }
+        let leaks = mix.tones.iter().map(|t| t[1]).fold(0.0, f64::max);
+        ensure!(leaks < 0.0002, "se oye algo que no se ha elegido: {leaks:.5}");
+        // El juego llega por un camino u otro, pero nunca por los dos ni por ninguno.
+        let beeps = |heard: &Heard| heard.tones[..n].iter().map(|t| t[2]).sum::<f64>();
+        let twice = beeps(mix) / beeps(game);
+        println!("  el juego suena en la mezcla {twice:.2} veces lo que en su pista");
+        ensure!((0.8..1.25).contains(&twice), "el juego no suena una sola vez");
+        // El ruido de los tonos ya da una décima.
+        let inside = beeps(call) / beeps(game);
+        println!("  y en la de la llamada, {inside:.2}");
+        ensure!(inside < 0.3, "el juego se cuela en la pista de la llamada");
         Ok(())
     }
 
