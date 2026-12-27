@@ -208,6 +208,10 @@ impl Brain {
         let hotkeys = brain.profile().hotkeys.clone();
         brain.effects.push(Effect::Hotkeys(Some(hotkeys)));
         brain.effects.push(Effect::Tray);
+        if brain.settings.autostart {
+            // Por si ahora se abre desde otra carpeta: Windows seguiría arrancando la vieja.
+            brain.effects.push(Effect::Autostart(true));
+        }
         brain.scan(true);
         if brain.settings.desktop {
             let now = brain.profile().capture.automatic;
@@ -1158,6 +1162,19 @@ mod tests {
         b.send(desktop(true));
         let again = Brain::new(b.brain.paths.clone(), "es-ES".into());
         assert!(!again.desktop(), "al volver a abrirlo, otra vez los juegos");
+    }
+
+    #[test]
+    fn el_arranque_con_windows_sigue_al_programa() {
+        let mut b = Bench::new("arranque");
+        let opens = |b: &Bench| Brain::new(b.brain.paths.clone(), "es-ES".into()).take();
+        let is = |e: &Effect| matches!(e, Effect::Autostart(_));
+        assert!(!opens(&b).iter().any(is), "si no se ha pedido, no se toca");
+
+        let settings = Settings { autostart: true, ..b.brain.settings.clone() };
+        let put = Input::FromWindow(Request::PutSettings(Box::new(settings)));
+        assert!(b.send(put).contains(&Effect::Autostart(true)));
+        assert!(opens(&b).contains(&Effect::Autostart(true)));
     }
 
     #[test]

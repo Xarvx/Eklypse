@@ -552,13 +552,12 @@ impl Shell {
 
 fn autostart(on: bool) -> windows_registry::Result<()> {
     let key = CURRENT_USER.create(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    if on {
-        let exe = std::env::current_exe().unwrap_or_default();
-        key.set_string("Eklypse", format!("\"{}\" --background", exe.display()))
-    } else {
-        match key.get_string("Eklypse") {
-            Ok(_) => key.remove_value("Eklypse"),
-            Err(_) => Ok(()),
-        }
+    let now = key.get_string("Eklypse").ok();
+    let exe = std::env::current_exe().unwrap_or_default();
+    let wanted = on.then(|| format!("\"{}\" --background", exe.display()));
+    match wanted {
+        _ if now == wanted => Ok(()),
+        Some(line) => key.set_string("Eklypse", line),
+        None => key.remove_value("Eklypse"),
     }
 }
