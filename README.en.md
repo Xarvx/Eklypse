@@ -72,6 +72,8 @@ cargo build --profile dist
 
 - On Windows 10 it captures the screen, so it stops while the game is in the background. That's on purpose: otherwise the clip would show your other windows.
 - Choosing single programs needs Windows 10 version 2004 or later. Older versions record everything that plays.
+- Windows won't let anyone listen to calls on their own, so Eklypse takes them from what your speakers play. It needs about a second to notice that one has started. If there are two at once on the same speakers, you'll hear both; and if those speakers don't run at 48 kHz, everything they play.
+- If a game brings its own voice chat, it may be missing from the clip for the same reason.
 - With Bluetooth headphones, Windows lowers the quality of what you hear while their microphone is in use. You can pick another one or turn your voice off.
 - It needs a hardware video encoder. Almost every graphics card from the last decade has one.
 - To play HEVC clips inside Eklypse, Windows needs its HEVC video extension.
