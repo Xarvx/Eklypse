@@ -9,13 +9,14 @@ use std::thread::{self, JoinHandle};
 
 use chrono::{DateTime, Local};
 use eklypse_core::clip;
+use eklypse_core::i18n::T;
 use eklypse_core::profile::Codec;
 use eklypse_core::protocol::{Job, Problem, SavedClip};
 use eklypse_mp4::{Kind, Progressive, Sample, Tags, Track, codec};
 
 use crate::SECOND;
 use crate::nal::Params;
-use crate::ring::Snapshot;
+use crate::ring::{Snapshot, film};
 
 pub const AUDIO_RATE: u32 = 48_000;
 /// Muestras por bloque de AAC.
@@ -31,9 +32,21 @@ pub struct Format {
     pub params: Params,
     /// Nombre y caudal de cada pista de audio.
     pub audio: Vec<(String, u32)>,
+    /// Pista del búfer en la que va este vídeo.
+    pub track: u8,
+    /// Es el de los controles, y hay otro igual sin ellos: se nota en el nombre.
+    pub marked: bool,
 }
 
 impl Format {
+    /// Qué pista del archivo le toca a una del búfer. `None` si es del otro vídeo.
+    fn place(&self, track: u8) -> Option<usize> {
+        match film(track) {
+            Some(_) => (track == self.track).then_some(0),
+            None => Some(usize::from(track)).filter(|t| *t <= self.audio.len()),
+        }
+    }
+
     fn tracks(&self, title: &str) -> Vec<Track> {
         let (w, h, p) = (self.width, self.height, &self.params);
         let entry = match self.codec {
@@ -70,21 +83,29 @@ fn units(time: i64, scale: u32) -> u64 {
         as u64
 }
 
-/// Guarda el tramo `[from, to)` del búfer.
+/// Guarda del búfer hasta el instante `to`.
 ///
-/// Empieza en el fotograma clave anterior a `from`, hasta medio segundo antes.
+/// Empieza en el fotograma clave anterior a lo que se pidió, hasta medio segundo antes.
 /// Ocultar esa parte con una lista de edición daría la duración exacta, pero el
 /// reproductor de Windows las interpreta mal y desincroniza el sonido.
-pub fn clip(shot: &Snapshot, format: &Format, job: &Job, to: i64) -> io::Result<SavedClip> {
+pub fn clip(
+    shot: &Snapshot,
+    format: &Format,
+    job: &Job,
+    to: i64,
+    when: DateTime<Local>,
+) -> io::Result<SavedClip> {
     let mut tracks = format.tracks(&job.game);
-    let Some(first) = shot.packets.iter().find(|p| p.track == 0 && p.key) else {
+    let mut keys = shot.packets.iter().filter(|p| p.track == format.track && p.key);
+    let before = keys.clone().take_while(|p| p.time <= shot.from).last();
+    let Some(first) = before.or_else(|| keys.next()) else {
         return Err(io::Error::new(io::ErrorKind::NotFound, "búfer vacío"));
     };
     let from = first.time;
     let mut order: Vec<Vec<usize>> = vec![Vec::new(); tracks.len()];
     for (i, p) in shot.packets.iter().enumerate().filter(|(_, p)| p.time >= from) {
-        if let Some(list) = order.get_mut(usize::from(p.track)) {
-            list.push(i);
+        if let Some(place) = format.place(p.track) {
+            order[place].push(i);
         }
     }
 
@@ -110,9 +131,8 @@ pub fn clip(shot: &Snapshot, format: &Format, job: &Job, to: i64) -> io::Result<
     let tracks: Vec<Track> = kept.iter().map(|t| tracks[*t].clone()).collect();
     let seconds = tracks[0].seconds() as f32;
 
-    let when = Local::now();
-    let draft = Draft::new(job, when)?;
-    let tags = tags(job, when, wave(&shot.levels, from, to));
+    let draft = Draft::new(job, when, format.marked)?;
+    let tags = tags(job, when, wave(&shot.levels, from, to), format.marked);
     let mut out = BufWriter::with_capacity(1 << 20, File::create(&draft.partial)?);
     let mut scratch = Vec::new();
     eklypse_mp4::write(&mut out, &tracks, &tags, |out, t, i| {
@@ -120,7 +140,7 @@ pub fn clip(shot: &Snapshot, format: &Format, job: &Job, to: i64) -> io::Result<
         out.write_all(shot.read(packet, &mut scratch)?)
     })?;
     let (path, bytes) = draft.publish(out)?;
-    Ok(SavedClip { path, game: job.game.clone(), seconds, bytes, recording: false })
+    Ok(SavedClip { path, game: job.game.clone(), seconds, bytes, recording: false, copy: None })
 }
 
 /// Archivo a medio escribir. Lleva otro nombre hasta que está completo, así que
@@ -132,11 +152,14 @@ struct Draft {
 }
 
 impl Draft {
-    fn new(job: &Job, when: DateTime<Local>) -> io::Result<Self> {
+    fn new(job: &Job, when: DateTime<Local>, marked: bool) -> io::Result<Self> {
         // Se puede guardar un clip en plena grabación y con el mismo nombre.
         static NEXT: AtomicU32 = AtomicU32::new(0);
         fs::create_dir_all(&job.folder)?;
-        let stem = clip::file_stem(&job.template, &job.game, &job.profile, when);
+        let mut stem = clip::file_stem(&job.template, &job.game, &job.profile, when);
+        if marked {
+            stem = format!("{stem} ({})", T::ClipWithControls.s());
+        }
         let (id, n) = (std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let partial = job.folder.join(format!("{stem}.{id}-{n}.parcial"));
         Ok(Self { partial, folder: job.folder.clone(), stem })
@@ -159,7 +182,7 @@ impl Drop for Draft {
     }
 }
 
-fn tags(job: &Job, when: DateTime<Local>, wave: Vec<u8>) -> Tags {
+fn tags(job: &Job, when: DateTime<Local>, wave: Vec<u8>, controls: bool) -> Tags {
     Tags {
         title: job.game.clone(),
         tool: concat!("Eklypse ", env!("CARGO_PKG_VERSION")).into(),
@@ -167,6 +190,7 @@ fn tags(job: &Job, when: DateTime<Local>, wave: Vec<u8>) -> Tags {
         game: job.game.clone(),
         game_id: job.game_id.clone(),
         wave,
+        controls,
     }
 }
 
@@ -198,7 +222,8 @@ pub fn problem(error: &io::Error) -> Problem {
 
 /// Paquete camino del disco en una grabación larga.
 struct Piece {
-    track: u8,
+    /// Pista del archivo.
+    track: usize,
     time: i64,
     key: bool,
     data: Vec<u8>,
@@ -208,29 +233,32 @@ struct Piece {
 /// la captura.
 pub struct Recording {
     pub started: i64,
+    format: Format,
     pieces: Sender<Piece>,
     writer: JoinHandle<io::Result<SavedClip>>,
 }
 
 impl Recording {
-    pub fn start(format: &Format, job: &Job, now: i64) -> io::Result<Self> {
-        let when = Local::now();
-        let draft = Draft::new(job, when)?;
+    pub fn start(format: Format, job: &Job, now: i64, when: DateTime<Local>) -> io::Result<Self> {
+        let draft = Draft::new(job, when, format.marked)?;
         let file = BufWriter::with_capacity(1 << 20, File::create(&draft.partial)?);
         let out = Progressive::new(file, format.tracks(&job.game))?;
         let (pieces, inbox) = channel();
-        let (fps, tags, game) = (format.fps, tags(job, when, Vec::new()), job.game.clone());
+        let (tags, game) = (tags(job, when, Vec::new(), format.marked), job.game.clone());
+        let (fps, count) = (format.fps, format.audio.len() + 1);
         let writer = thread::Builder::new().name("grabación".into()).spawn(move || {
-            let (out, seconds) = write_pieces(out, &inbox, fps, &tags)?;
+            let (out, seconds) = write_pieces(out, &inbox, fps, count, &tags)?;
             let (path, bytes) = draft.publish(out)?;
-            Ok(SavedClip { path, game, seconds, bytes, recording: true })
+            Ok(SavedClip { path, game, seconds, bytes, recording: true, copy: None })
         })?;
-        Ok(Self { started: now, pieces, writer })
+        Ok(Self { started: now, format, pieces, writer })
     }
 
     pub fn push(&self, track: u8, time: i64, key: bool, data: &[u8]) {
-        // Si el hilo ya falló, el error se recoge en `finish`.
-        let _ = self.pieces.send(Piece { track, time, key, data: data.to_vec() });
+        if let Some(track) = self.format.place(track) {
+            // Si el hilo ya falló, el error se recoge en `finish`.
+            let _ = self.pieces.send(Piece { track, time, key, data: data.to_vec() });
+        }
     }
 
     pub fn failed(&self) -> bool {
@@ -247,6 +275,7 @@ fn write_pieces(
     mut out: Progressive<BufWriter<File>>,
     inbox: &Receiver<Piece>,
     fps: u32,
+    tracks: usize,
     tags: &Tags,
 ) -> io::Result<(BufWriter<File>, f32)> {
     let mut start: Option<i64> = None;
@@ -254,21 +283,20 @@ fn write_pieces(
     let mut held: Option<Piece> = None;
     // El audio de los primeros instantes puede llegar antes que la imagen.
     let mut early: Vec<Piece> = Vec::new();
-    let mut seen = [false; 8];
+    let mut seen = vec![false; tracks];
     let mut end = 0;
 
     let mut audio = |out: &mut Progressive<_>, piece: Piece, from: i64| -> io::Result<()> {
         if piece.time < from {
             return Ok(());
         }
-        let track = usize::from(piece.track);
-        if !std::mem::replace(&mut seen[track], true) {
-            let track = out.track_mut(track);
+        if !std::mem::replace(&mut seen[piece.track], true) {
+            let track = out.track_mut(piece.track);
             track.delay = units(piece.time - from, track.timescale);
         }
         let size = piece.data.len() as u32;
         let sample = Sample { size, duration: AUDIO_FRAME, shift: 0, sync: true };
-        out.push(track, sample, &[&piece.data])
+        out.push(piece.track, sample, &[&piece.data])
     };
 
     for piece in inbox {
@@ -315,12 +343,13 @@ fn write_pieces(
 
 #[cfg(test)]
 mod tests {
+    use eklypse_core::color::Rgb;
     use eklypse_core::i18n::Lang;
-    use eklypse_core::profile::{Audio, Capture};
+    use eklypse_core::profile::{Audio, Capture, Controls};
     use eklypse_mp4::Movie;
 
     use super::*;
-    use crate::ring::Ring;
+    use crate::ring::{Ring, TWIN};
 
     fn setup(name: &str) -> (Format, Job) {
         let folder = std::env::temp_dir().join(format!("ek-{name}-{}", std::process::id()));
@@ -331,6 +360,8 @@ mod tests {
             codec: Codec::H264,
             params: Params { vps: vec![], sps: vec![0x67, 100, 0, 31, 9], pps: vec![0x68, 1] },
             audio: vec![("Juego".into(), 160)],
+            track: 0,
+            marked: false,
         };
         let job = Job {
             window: 0,
@@ -341,6 +372,8 @@ mod tests {
             lang: Lang::Es,
             capture: Capture::default(),
             audio: Audio::default(),
+            controls: Controls::default(),
+            accent: Rgb::WHITE,
             folder,
             template: "{game}".into(),
             cache: PathBuf::new(),
@@ -377,7 +410,7 @@ mod tests {
         }
         let to = 23 * SECOND / 2;
         let shot = ring.snapshot(to - 5 * SECOND, to).unwrap();
-        let saved = clip(&shot, &format, &job, to).unwrap();
+        let saved = clip(&shot, &format, &job, to, Local::now()).unwrap();
         assert!(saved.path.ends_with("Juego de prueba.mp4"));
         // Pedido desde 6,5 s; el fotograma clave anterior está en el 6.
         assert!((saved.seconds - 5.5).abs() < 0.02, "{}", saved.seconds);
@@ -399,7 +432,7 @@ mod tests {
     #[test]
     fn una_grabacion_larga_se_puede_leer() {
         let (format, job) = setup("larga");
-        let recording = Recording::start(&format, &job, 0).unwrap();
+        let recording = Recording::start(format, &job, 0, Local::now()).unwrap();
         feed(3, |track, time, key, data| recording.push(track, time, key, data));
         let saved = recording.finish().unwrap();
         let movie = Movie::read(&mut File::open(&saved.path).unwrap()).unwrap();
@@ -413,7 +446,7 @@ mod tests {
     #[test]
     fn un_clip_durante_una_grabacion_no_la_pisa() {
         let (format, job) = setup("colision");
-        let recording = Recording::start(&format, &job, 0).unwrap();
+        let recording = Recording::start(format.clone(), &job, 0, Local::now()).unwrap();
         let mut ring = Ring::new(5 * SECOND, None);
         feed(3, |track, time, key, data| {
             recording.push(track, time, key, data);
@@ -424,7 +457,7 @@ mod tests {
             .unwrap();
         });
         let shot = ring.snapshot(0, 3 * SECOND).unwrap();
-        let short = clip(&shot, &format, &job, 3 * SECOND).unwrap();
+        let short = clip(&shot, &format, &job, 3 * SECOND, Local::now()).unwrap();
         let long = recording.finish().unwrap();
         assert_ne!(short.path, long.path);
         for saved in [&short, &long] {
@@ -436,13 +469,56 @@ mod tests {
     }
 
     #[test]
+    fn dos_videos_dan_dos_archivos_con_el_mismo_sonido() {
+        let (clean, job) = setup("doble");
+        let marked = Format { track: TWIN, marked: true, ..clean.clone() };
+        let when = Local::now();
+        let long = [&clean, &marked]
+            .map(|format| Recording::start(format.clone(), &job, 0, when).unwrap());
+        let mut ring = Ring::new(6 * SECOND, None);
+        feed(5, |track, time, key, data| {
+            // El segundo vídeo pesa el doble, para distinguirlo.
+            let heavy = data.repeat(2);
+            let both = [(track, data), (TWIN, &heavy)];
+            for (track, data) in both.into_iter().take(if track == 0 { 2 } else { 1 }) {
+                long.iter().for_each(|recording| recording.push(track, time, key, data));
+                let write = |out: &mut Vec<u8>| {
+                    out.extend_from_slice(data);
+                    key
+                };
+                ring.push(track, time, data.len(), write).unwrap();
+            }
+        });
+        let to = 4 * SECOND;
+        let shot = ring.snapshot(SECOND, to).unwrap();
+        let short = [&clean, &marked].map(|f| clip(&shot, f, &job, to, when).unwrap());
+        let long = long.map(|recording| recording.finish().unwrap());
+        for (pair, frames) in [(&short, 180), (&long, 300)] {
+            let movies = [0, 1].map(|i| {
+                let movie = Movie::read(&mut File::open(&pair[i].path).unwrap()).unwrap();
+                let name = pair[i].path.file_stem().unwrap().to_string_lossy().into_owned();
+                assert_eq!(movie.tags.controls, i == 1, "{name}");
+                assert_eq!(name.contains("(con controles)"), i == 1, "{name}");
+                movie
+            });
+            let sizes = [0, 1].map(|i| movies[i].tracks[0].samples[7].size);
+            assert_eq!(sizes, [900, 1800]);
+            assert!(movies.iter().all(|m| m.tracks.len() == 2));
+            assert!(movies.iter().all(|m| m.tracks[0].samples.len() == frames));
+            assert_eq!(movies[0].tracks[1].samples.len(), movies[1].tracks[1].samples.len());
+        }
+        fs::remove_dir_all(&job.folder).unwrap();
+    }
+
+    #[test]
     fn sin_nada_que_guardar_lo_dice() {
         let (format, job) = setup("vacio");
         let mut ring = Ring::new(SECOND, None);
         let shot = ring.snapshot(0, SECOND).unwrap();
-        let error = clip(&shot, &format, &job, SECOND).unwrap_err();
+        let error = clip(&shot, &format, &job, SECOND, Local::now()).unwrap_err();
         assert_eq!(problem(&error), Problem::NothingToSave);
-        let error = Recording::start(&format, &job, 0).unwrap().finish().unwrap_err();
+        let recording = Recording::start(format, &job, 0, Local::now()).unwrap();
+        let error = recording.finish().unwrap_err();
         assert_eq!(problem(&error), Problem::NothingToSave);
         assert_eq!(fs::read_dir(&job.folder).unwrap().count(), 0, "sin restos");
         fs::remove_dir_all(&job.folder).unwrap();

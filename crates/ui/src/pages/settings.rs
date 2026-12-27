@@ -5,8 +5,8 @@ use eklypse_core::clip::{duration, size};
 use eklypse_core::i18n::{Lang, T};
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{
-    AppSound, Audio, Buffer, Capture, Codec, ColorSource, Corner, Method, Profile, Quality,
-    Resolution, Timing,
+    AppSound, Audio, Board, Buffer, Capture, Codec, ColorSource, Controls, Corner, Method, Profile,
+    Quality, Resolution, Timing,
 };
 use eklypse_core::protocol::Request;
 use eklypse_core::settings::Language;
@@ -15,6 +15,7 @@ use eklypse_core::{Hotkey, Rgb};
 
 use crate::app::{App, Page};
 use crate::icons::Icon;
+use crate::preview::Preview;
 use crate::skin::{Skin, body, color, mix, strong};
 use crate::sounds::{Activity, Program, Test, Verdict};
 use crate::widgets::{
@@ -26,6 +27,7 @@ pub enum Tab {
     #[default]
     Capture,
     Sound,
+    Controls,
     Keys,
     Alerts,
     Look,
@@ -39,6 +41,7 @@ impl Tab {
         Some(match name {
             "settings" | "capture" => Self::Capture,
             "sound" => Self::Sound,
+            "controls" => Self::Controls,
             "keys" => Self::Keys,
             "alerts" => Self::Alerts,
             "look" => Self::Look,
@@ -50,9 +53,10 @@ impl Tab {
     }
 }
 
-const TABS: [(Tab, T); 8] = [
+const TABS: [(Tab, T); 9] = [
     (Tab::Capture, T::TabCapture),
     (Tab::Sound, T::TabSound),
+    (Tab::Controls, T::TabControls),
     (Tab::Keys, T::TabKeys),
     (Tab::Alerts, T::TabAlerts),
     (Tab::Look, T::TabLook),
@@ -86,27 +90,39 @@ pub fn show(app: &mut App, ui: &mut Ui) {
 
     let place = Rect::from_min_max(pos2(area.left() + 210.0, area.top() + 8.0), area.max);
     let mut page = ui.new_child(UiBuilder::new().id_salt("ajustes").max_rect(place));
+    page.spacing_mut().item_spacing.y = 0.0;
+    let wide = page.available_width().min(712.0) - 12.0;
+    if app.settings.tab != Tab::General {
+        page.horizontal(|ui| {
+            ui.set_height(34.0);
+            let line = T::SettingsOfProfile.with(&[&app.profile().name]);
+            text(ui, &line, body(13.5), skin.dim);
+            if app.model.profiles.len() > 1
+                && button(ui, T::SettingsOther.s(), Tone::Quiet).clicked()
+            {
+                app.go(&ui.ctx().clone(), Page::Profiles);
+            }
+        });
+    }
+    if app.settings.tab == Tab::Controls {
+        // Se queda a la vista: abajo se cambia lo que se ve aquí.
+        let place = Rect::from_min_size(page.cursor().min, vec2(wide, Preview::HEIGHT));
+        let mut stage = page.new_child(UiBuilder::new().id_salt("esquina").max_rect(place));
+        let profile = app.profile().clone();
+        let accent = profile.look.colors(app.tint(), app.system_accent).accent;
+        app.preview.show(&mut stage, &profile.controls, accent);
+        page.add_space(Preview::HEIGHT + 6.0);
+    }
     let salt = app.settings.tab as u8;
     ScrollArea::vertical().id_salt(salt).auto_shrink(false).show(&mut page, |ui| {
-        ui.set_max_width(ui.available_width().min(712.0) - 12.0);
+        ui.set_max_width(wide);
         ui.spacing_mut().item_spacing.y = 0.0;
-        if app.settings.tab != Tab::General {
-            ui.horizontal(|ui| {
-                ui.set_height(34.0);
-                let line = T::SettingsOfProfile.with(&[&app.profile().name]);
-                text(ui, &line, body(13.5), skin.dim);
-                if app.model.profiles.len() > 1
-                    && button(ui, T::SettingsOther.s(), Tone::Quiet).clicked()
-                {
-                    app.go(&ui.ctx().clone(), Page::Profiles);
-                }
-            });
-        }
         let before = app.profile().clone();
         let mut profile = before.clone();
         match app.settings.tab {
             Tab::Capture => capture(app, ui, &mut profile),
             Tab::Sound => sound(app, ui, &mut profile),
+            Tab::Controls => controls(app, ui, &mut profile.controls),
             Tab::Keys => keys(app, ui, &mut profile),
             Tab::Alerts => alerts(app, ui, &mut profile),
             Tab::Look => look(ui, &mut profile),
@@ -174,7 +190,7 @@ fn capture(app: &App, ui: &mut Ui, profile: &mut Profile) {
         },
         |v| (v.width, v.height),
     );
-    let bytes = c.buffer_bytes(w, h, profile.audio.total_kbps());
+    let bytes = c.buffer_bytes(w, h, profile.controls.videos(), profile.audio.total_kbps());
     let c = &mut profile.capture;
     let place = if c.uses_disk(bytes) { T::CapCostDisk } else { T::CapCostMemory };
     let cost = place.with(&[&size(bytes, Lang::current()), &w, &h]);
@@ -397,6 +413,52 @@ fn voice(app: &mut App, ui: &mut Ui, a: &mut Audio) {
     });
 }
 
+fn controls(app: &App, ui: &mut Ui, c: &mut Controls) {
+    row(ui, T::CtrlShow.s(), T::CtrlShowHint.s(), |ui| toggle(ui, &mut c.show));
+    if !c.show {
+        return;
+    }
+    row(ui, T::CtrlBoth.s(), T::CtrlBothHint.s(), |ui| toggle(ui, &mut c.both));
+    row(ui, T::CtrlBoard.s(), T::CtrlBoardHint.s(), |ui| {
+        let options = [
+            (Board::None, T::No.s()),
+            (Board::Small, T::BoardSmall.s()),
+            (Board::Half, T::BoardHalf.s()),
+            (Board::Arrows, T::BoardArrows.s()),
+        ];
+        choice(ui, &mut c.board, &options);
+    });
+    row(ui, T::CtrlMouse.s(), T::CtrlMouseHint.s(), |ui| toggle(ui, &mut c.mouse));
+    let found = c.pad && app.preview.connected;
+    let hint = if found { T::CtrlPadFound } else { T::CtrlPadHint };
+    row(ui, T::CtrlPad.s(), hint.s(), |ui| toggle(ui, &mut c.pad));
+    row(ui, T::Corner.s(), "", |ui| corner(ui, &mut c.corner));
+    row(ui, T::CapSize.s(), "", |ui| {
+        slider(ui, &mut c.scale, Controls::SCALE, 0.05, widgets::percent);
+    });
+    let dim = Skin::of(ui).dim;
+    ui.add_space(14.0);
+    if app.model.status.desktop {
+        text(ui, T::CtrlDesktop.s(), body(13.5), dim);
+        ui.add_space(6.0);
+    }
+    text(ui, T::CtrlTyping.s(), body(13.5), dim);
+}
+
+fn corner(ui: &mut Ui, chosen: &mut Corner) {
+    let options = [
+        (Corner::TopLeft, T::CornerTopLeft.s()),
+        (Corner::TopRight, T::CornerTopRight.s()),
+        (Corner::BottomLeft, T::CornerBottomLeft.s()),
+        (Corner::BottomRight, T::CornerBottomRight.s()),
+    ];
+    let names = options.map(|(c, n)| (c, n.to_owned()));
+    let shown = names.iter().find(|o| o.0 == *chosen).map_or("", |o| &o.1);
+    if let Some(corner) = pick(ui, shown, chosen, &names) {
+        *chosen = corner;
+    }
+}
+
 fn stop_listening(app: &mut App) {
     if app.settings.listening.take().is_some() {
         app.settings.unsafe_key = false;
@@ -495,19 +557,7 @@ fn alerts(app: &App, ui: &mut Ui, profile: &mut Profile) {
     let a = &mut profile.alerts;
     row(ui, T::AlertOverlay.s(), T::AlertOverlayHint.s(), |ui| toggle(ui, &mut a.overlay));
     if a.overlay {
-        row(ui, T::AlertCorner.s(), "", |ui| {
-            let options = [
-                (Corner::TopLeft, T::CornerTopLeft.s()),
-                (Corner::TopRight, T::CornerTopRight.s()),
-                (Corner::BottomLeft, T::CornerBottomLeft.s()),
-                (Corner::BottomRight, T::CornerBottomRight.s()),
-            ];
-            let names = options.map(|(c, n)| (c, n.to_owned()));
-            let shown = names.iter().find(|o| o.0 == a.corner).map_or("", |o| &o.1);
-            if let Some(corner) = pick(ui, shown, &a.corner, &names) {
-                a.corner = corner;
-            }
-        });
+        row(ui, T::Corner.s(), "", |ui| corner(ui, &mut a.corner));
     }
     row(ui, T::AlertSound.s(), T::AlertSoundHint.s(), |ui| toggle(ui, &mut a.sound));
     if a.sound {

@@ -11,12 +11,26 @@ use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex, PoisonError};
 
+use crate::SECOND;
+
 const BLOCK: usize = 1 << 20;
 const SPARES: usize = 3;
 
+/// Pista del otro vídeo, cuando cada imagen se codifica dos veces.
+pub const TWIN: u8 = u8::MAX;
+
+/// Cuál de los vídeos es una pista. `None` si es de audio.
+pub fn film(track: u8) -> Option<usize> {
+    match track {
+        0 => Some(0),
+        TWIN => Some(1),
+        _ => None,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Packet {
-    /// 0 es el vídeo; las demás, audio.
+    /// 0 es el vídeo; las demás, audio, salvo [`TWIN`].
     pub track: u8,
     pub key: bool,
     pub time: i64,
@@ -144,8 +158,8 @@ pub struct Ring {
     first: u64,
     spares: Vec<Vec<u8>>,
     packets: VecDeque<Packet>,
-    /// Momento de cada fotograma clave que sigue en el búfer.
-    keys: VecDeque<i64>,
+    /// Momento de cada fotograma clave que sigue en el búfer, de cada vídeo.
+    keys: [VecDeque<i64>; 2],
     levels: VecDeque<(i64, u8)>,
     bytes: u64,
 }
@@ -153,6 +167,8 @@ pub struct Ring {
 /// Tramo congelado del búfer, listo para escribirse desde otro hilo.
 pub struct Snapshot {
     pub packets: Vec<Packet>,
+    /// Desde cuándo se pidió. Cada vídeo empieza en su clave anterior.
+    pub from: i64,
     blocks: Vec<Arc<Block>>,
     first: u64,
     pub levels: Vec<(i64, u8)>,
@@ -175,7 +191,7 @@ impl Ring {
             first: 0,
             spares: Vec::new(),
             packets: VecDeque::new(),
-            keys: VecDeque::new(),
+            keys: Default::default(),
             levels: VecDeque::new(),
             bytes: 0,
         }
@@ -206,9 +222,9 @@ impl Ring {
         };
         self.bytes += len as u64;
         self.packets.push_back(packet);
-        if track == 0 {
+        if let Some(film) = film(track) {
             if key {
-                self.keys.push_back(time);
+                self.keys[film].push_back(time);
             }
             self.expire(time);
         }
@@ -251,10 +267,16 @@ impl Ring {
     /// Descarta grupos de imágenes enteros: siempre se empieza en una clave.
     fn expire(&mut self, now: i64) {
         let now = now.min(self.held);
-        while self.keys.get(1).is_some_and(|&second| second <= now - self.keep) {
-            self.keys.pop_front();
+        for keys in &mut self.keys {
+            while keys.get(1).is_some_and(|&second| second <= now - self.keep) {
+                keys.pop_front();
+            }
         }
-        let Some(&start) = self.keys.front() else { return };
+        let Some(&main) = self.keys[0].front() else { return };
+        // El otro vídeo puede tener su clave algo antes. Pero si se hubiera atascado, no
+        // va a retener lo de este para siempre.
+        let twin = self.keys[1].front().filter(|key| **key > main - 2 * SECOND);
+        let start = twin.map_or(main, |twin| main.min(*twin));
         while self.packets.front().is_some_and(|p| p.time < start) {
             if let Some(old) = self.packets.pop_front() {
                 self.bytes -= u64::from(old.len);
@@ -283,8 +305,10 @@ impl Ring {
     /// Congela desde el fotograma clave anterior a `from` hasta `to`.
     pub fn snapshot(&mut self, from: i64, to: i64) -> io::Result<Snapshot> {
         self.seal()?;
-        let start = self.keys.iter().rev().find(|k| **k <= from).or(self.keys.front()).copied();
-        let start = start.unwrap_or(i64::MAX);
+        let last = |keys: &VecDeque<i64>| {
+            keys.iter().rev().find(|key| **key <= from).or(keys.front()).copied()
+        };
+        let start = self.keys.iter().filter_map(last).min().unwrap_or(i64::MAX);
         let packets: Vec<Packet> =
             self.packets.iter().filter(|p| (start..to).contains(&p.time)).copied().collect();
         let low = packets.iter().map(|p| p.block).min().unwrap_or(self.first);
@@ -292,6 +316,7 @@ impl Ring {
         let range = (low - self.first) as usize..(high - self.first) as usize;
         Ok(Snapshot {
             packets,
+            from,
             blocks: self.blocks.range(range).cloned().collect(),
             first: low,
             levels: self.levels.iter().filter(|l| (start..to).contains(&l.0)).copied().collect(),
@@ -305,16 +330,16 @@ impl Ring {
     /// Segundos disponibles, sin pasar de lo pedido.
     pub fn seconds(&self) -> f32 {
         let newest = self.packets.iter().rev().find(|p| p.track == 0).map(|p| p.time);
-        let span = newest.zip(self.keys.front()).map_or(0, |(n, k)| n - k);
-        span.min(self.keep) as f32 / crate::SECOND as f32
+        let span = newest.zip(self.keys[0].front()).map_or(0, |(n, k)| n - k);
+        span.min(self.keep) as f32 / SECOND as f32
     }
 
     /// Un valor por segundo, del más antiguo al más reciente. Sin sonido se usa
     /// cuánto ocupa el vídeo, que sube con el movimiento.
     pub fn per_second(&self) -> Vec<u8> {
-        let Some(&start) = self.keys.front() else { return Vec::new() };
+        let Some(&start) = self.keys[0].front() else { return Vec::new() };
         let mut out: Vec<u32> = Vec::new();
-        let index = |time: i64| ((time - start).max(0) / crate::SECOND) as usize;
+        let index = |time: i64| ((time - start).max(0) / SECOND) as usize;
         let audible = !self.levels.is_empty();
         if audible {
             for &(time, level) in &self.levels {
@@ -333,7 +358,7 @@ impl Ring {
                 *v = (u64::from(*v) * 200 / u64::from(max)) as u32;
             }
         }
-        let limit = (self.keep / crate::SECOND) as usize;
+        let limit = (self.keep / SECOND) as usize;
         let skip = out.len().saturating_sub(limit);
         out[skip..].iter().map(|v| (*v).min(255) as u8).collect()
     }
@@ -342,7 +367,6 @@ impl Ring {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::SECOND;
 
     fn fill(ring: &mut Ring, frames: std::ops::Range<i64>, size: usize) {
         for i in frames {
@@ -411,7 +435,37 @@ mod tests {
         assert_eq!(shot.packets.iter().filter(|p| p.track == 0).count(), 300);
         ring.hold(None);
         fill(&mut ring, 780..781, 1000);
-        assert_eq!(ring.keys.front(), Some(&(8 * SECOND)), "luego sigue como siempre");
+        assert_eq!(ring.keys[0].front(), Some(&(8 * SECOND)), "luego sigue como siempre");
+    }
+
+    #[test]
+    fn cada_video_conserva_su_clave_anterior() {
+        let mut ring = Ring::new(4 * SECOND, None);
+        let push = |ring: &mut Ring, track: u8, i: i64, key: bool| {
+            let write = |out: &mut Vec<u8>| {
+                out.extend([0; 500]);
+                key
+            };
+            ring.push(track, i * SECOND / 60, 500, write).unwrap();
+        };
+        // Las claves del segundo van un cuarto de segundo por delante.
+        for i in 0..1200 {
+            push(&mut ring, 0, i, i % 30 == 0);
+            push(&mut ring, TWIN, i, i % 30 == 15);
+        }
+        let from = ring.keys[0].back().unwrap() - 7 * SECOND / 2;
+        let shot = ring.snapshot(from, 20 * SECOND).unwrap();
+        for track in [0, TWIN] {
+            let key = shot.packets.iter().find(|p| p.track == track && p.key).unwrap().time;
+            assert!(key <= from && key > from - SECOND / 2, "{track}: {key} para {from}");
+        }
+        // Se queda atascado: no puede hacer crecer el búfer.
+        let before = ring.packets.len();
+        for i in 1200..6000 {
+            push(&mut ring, 0, i, i % 30 == 0);
+        }
+        assert!(ring.packets.len() <= before, "{} y antes {before}", ring.packets.len());
+        assert_eq!(ring.seconds(), 4.0);
     }
 
     #[test]

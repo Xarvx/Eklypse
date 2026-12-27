@@ -15,7 +15,8 @@
 //! cambia por otra igual, como hacen algunos juegos: la captura debe seguir sola.
 //!
 //! Con `juego=Nombre.exe` graba la ventana de un programa que ya esté abierto,
-//! sin abrir nada ni molestarle, y cuenta qué ha sido de cada imagen.
+//! sin abrir nada ni molestarle, y cuenta qué ha sido de cada imagen. Con
+//! `escritorio=si` graba así la pantalla principal entera.
 //!
 //! El sonido: `micro=si programas=uno.exe,otro.exe pistas=si` dicen qué se oye.
 //! `voces=si` abre además dos programas que emiten un tono cada uno, los enciende
@@ -26,6 +27,11 @@
 //! `demas=si` oye todo lo que suene menos uno de los dos, que está apagado en la
 //! lista. Con `demas=llamada` el apagado está en una llamada, y con `demas=cambio` se
 //! apaga y se vuelve a encender con la captura en marcha.
+//!
+//! `controles=si` dibuja encima el teclado y el ratón, y `controles=dos` guarda además
+//! otro vídeo sin ellos. Se comprueba que están donde toca, no qué se pulsa. Con
+//! `foto=archivo` guarda ese trozo de una imagen en la que nadie pulsa nada.
+//!
 //! `altavoces=1` hace sonar todo eso por los segundos de la lista de Windows. Si son
 //! virtuales, no se oye nada, y con `fuerza=25` los tonos de los otros programas se
 //! distinguen de la música que tenga puesta quien prueba.
@@ -328,14 +334,18 @@ mod stage {
 mod bench {
     use std::collections::HashMap;
     use std::io::{BufRead as _, BufReader, Write as _};
+    use std::ops::Range;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
     use anyhow::{Context as _, Result, bail, ensure};
+    use eklypse_core::color::Rgb;
     use eklypse_core::i18n::Lang;
-    use eklypse_core::profile::{AppSound, Audio, Buffer, Capture, Codec, Method, Timing};
+    use eklypse_core::profile::{
+        AppSound, Audio, Board, Buffer, Capture, Codec, Controls, Corner, Method, Timing,
+    };
     use eklypse_core::protocol::{Job, Order, Report, SavedClip};
     use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT};
     use windows::Win32::Media::MediaFoundation::*;
@@ -445,9 +455,9 @@ mod bench {
             for (name, track) in tracks(&path)? {
                 println!("pista «{name}»: {track}");
             }
-            let clip =
-                SavedClip { path, game: String::new(), seconds: 1.0, bytes, recording: false };
-            return check("archivo", &clip, fps, true);
+            let game = String::new();
+            let clip = SavedClip { path, game, seconds: 1.0, bytes, recording: false, copy: None };
+            return check("archivo", &clip, fps, true, false);
         }
         let folder = match get("salida") {
             "" => std::env::temp_dir().join("eklypse-banco"),
@@ -456,7 +466,11 @@ mod bench {
 
         let hides = get("esconde") == "si";
         let mut windows = None;
-        let borrowed = options.get("juego").map(|name| find(name)).transpose()?;
+        let borrowed = match options.get("juego") {
+            // Sin ventana ni proceso, lo que se graba es la pantalla.
+            None if get("escritorio") == "si" => Some((0, 0)),
+            name => name.map(|name| find(name)).transpose()?,
+        };
         let (stage, window, pid) = if let Some((window, pid)) = borrowed {
             (None, window, pid)
         } else {
@@ -498,6 +512,7 @@ mod bench {
             cursor: get("oculta") != "si",
             ..Capture::default()
         };
+        let controls = get("controles");
         let voices = get("voces") == "si";
         let mut apps: Vec<AppSound> = get("programas")
             .split(',')
@@ -535,6 +550,7 @@ mod bench {
             lang: Lang::Es,
             capture,
             audio: Audio {
+                game: pid != 0,
                 mic: get("micro") == "si",
                 others: !rest.is_empty(),
                 separate: voices
@@ -544,6 +560,16 @@ mod bench {
                 apps,
                 ..Audio::default()
             },
+            controls: Controls {
+                show: !controls.is_empty(),
+                both: controls == "dos",
+                board: Board::Half,
+                // La única esquina de la ventana en la que no se mueve nada.
+                corner: Corner::TopRight,
+                ..Controls::default()
+            },
+            // Un verde que no hay en la ventana: así se sabe si algo se enciende.
+            accent: Rgb(0, 255, 0),
             folder: folder.clone(),
             template: "{game} {profile}".into(),
             cache: folder.join("cache"),
@@ -665,8 +691,19 @@ mod bench {
         let result = if borrowed.is_some() {
             Ok(())
         } else {
-            check("clip", &clip, fps, variable)
-                .and_then(|()| check("grabación", &recording, fps, variable))
+            let mut files = Vec::new();
+            for (name, saved) in [("clip", clip.clone()), ("grabación", recording.clone())] {
+                let copy = saved.copy.clone();
+                ensure!(copy.is_some() == (controls == "dos"), "{name}: sobra o falta un archivo");
+                files.push((name.to_owned(), saved.clone(), controls == "si"));
+                files.extend(copy.map(|path| {
+                    let bytes = std::fs::metadata(&path).map_or(0, |m| m.len());
+                    (format!("{name} con controles"), SavedClip { path, bytes, ..saved }, true)
+                }));
+            }
+            files
+                .iter()
+                .try_for_each(|(name, clip, drawn)| check(name, clip, fps, variable, *drawn))
         };
         if borrowed.is_some() {
             println!("{}", rhythm(&clip.path, fps)?);
@@ -771,7 +808,7 @@ mod bench {
     }
 
     /// Descodifica el archivo con Media Foundation, como haría un reproductor.
-    fn check(name: &str, clip: &SavedClip, fps: u32, variable: bool) -> Result<()> {
+    fn check(name: &str, clip: &SavedClip, fps: u32, variable: bool, drawn: bool) -> Result<()> {
         println!(
             "\n{name}: {:.2} s, {:.1} MB ({:.1} Mb/s)",
             clip.seconds,
@@ -802,6 +839,12 @@ mod bench {
             println!("  fuera de orden a los {:.2} s: {near:?}", painted[i].time as f64 / 1e7);
         }
         ensure!(back == 0, "{back} imágenes fuera de orden");
+        let count = |test: fn(&Frame) -> bool| frames.iter().filter(|f| test(f)).count();
+        // Las primeras pueden ser de antes de que la ventana se pinte.
+        let with = count(|f| f.drawn > 8.0);
+        println!("  controles en {with}, y algo encendido en {}", count(|f| f.lit > 0));
+        let right = if drawn { with + 8 >= frames.len() } else { with <= 8 };
+        ensure!(right, "los controles no están donde deberían");
         let period = 1000.0 / f64::from(fps);
         if !variable {
             ensure!((min - period).abs() < 0.2 && (max - period).abs() < 0.2, "ritmo irregular");
@@ -1058,8 +1101,9 @@ mod bench {
         println!("  lo demás suena en la mezcla {same:.2} veces lo que en su pista");
         ensure!((0.9..1.1).contains(&same), "lo demás no suena una sola vez");
         let leaks = mix.tones.iter().map(|t| t[0]).fold(0.0, f64::max);
-        if leaks > loud * 0.1 {
-            println!("  hay otros programas sonando, de verdad: no se comprueba más");
+        // El pitido del juego es muy flojo, y con cualquier otra cosa al lado no se mide.
+        if leaks > loud * 0.1 || strength() > 1.0 {
+            println!("  hay otros sonidos más fuertes que el juego: no se comprueba más");
             return Ok(());
         }
         let sum = |heard: &Heard| heard.tones[..n].iter().map(|t| t[2]).sum::<f64>();
@@ -1073,7 +1117,14 @@ mod bench {
         time: i64,
         number: u32,
         flash: bool,
+        /// Cuánto se nota que hay algo dibujado donde van los controles.
+        drawn: f32,
+        /// Cuántos puntos hay ahí encendidos.
+        lit: usize,
     }
+
+    /// Dónde caen los controles en la ventana: columnas y filas.
+    const CONTROLS: (Range<i32>, Range<i32>) = (980..1260, 20..184);
 
     /// Lee el vídeo o una de las pistas de sonido.
     fn reader(path: &Path, sound: Option<usize>) -> Result<(IMFSourceReader, u32)> {
@@ -1144,6 +1195,8 @@ mod bench {
         let resized = std::env::args().any(|a| a == "cambio=si");
         let scale = width as f32 / if resized { 960.0 } else { 1280.0 };
         let mut frames = Vec::new();
+        let args: Vec<String> = std::env::args().collect();
+        let mut photo = args.iter().find_map(|a| a.strip_prefix("foto="));
         each(&source, |time, data| {
             // El alto real puede ir relleno hasta un múltiplo de 16.
             let stride = data.len() * 2 / 3 / height.next_multiple_of(16);
@@ -1155,7 +1208,28 @@ mod bench {
             let number = (0..BITS)
                 .filter(|i| luma(i * BIT + BIT / 2, BIT / 2) > 128)
                 .fold(0u32, |n, i| n | 1 << i);
-            frames.push(Frame { time, number, flash: luma(100, FLASH_TOP + 50) > 128 });
+            // Donde van los controles, cuánto se aparta la imagen del color de fondo.
+            let back = i32::from(luma(900, 100));
+            let zone =
+                CONTROLS.1.step_by(2).flat_map(|y| CONTROLS.0.step_by(2).map(move |x| (x, y)));
+            let far = zone.clone().map(|(x, y)| (i32::from(luma(x, y)) - back).unsigned_abs());
+            let drawn = far.sum::<u32>() as f32 / zone.clone().count() as f32;
+            // Los colores van detrás, a la mitad de tamaño y en parejas.
+            let colors = &data[data.len() * 2 / 3..];
+            let green = |(x, y): &(i32, i32)| {
+                let (x, y) = ((*x as f32 * scale) as usize, (*y as f32 * scale) as usize);
+                let pair = &colors[y / 2 * stride + (x & !1)..][..2];
+                pair[0] < 80 && pair[1] < 80
+            };
+            let lit = zone.filter(green).count();
+            if let Some(path) = photo.filter(|_| drawn > 8.0 && lit == 0) {
+                // Solo ese trozo, y solo si nadie está pulsando nada.
+                let part = CONTROLS.1.flat_map(|y| CONTROLS.0.map(move |x| (x, y)));
+                std::fs::write(path, part.map(|(x, y)| luma(x, y)).collect::<Vec<_>>())?;
+                photo = None;
+            }
+            let flash = luma(100, FLASH_TOP + 50) > 128;
+            frames.push(Frame { time, number, flash, drawn, lit });
             Ok(())
         })?;
         Ok(frames)

@@ -317,6 +317,7 @@ fn tags(udta: &[u8]) -> Tags {
                     Some(b"game") => tags.game = text(),
                     Some(b"game_id") => tags.game_id = text(),
                     Some(b"wave") => tags.wave = value.to_vec(),
+                    Some(b"controls") => tags.controls = value == b"1",
                     _ => {}
                 }
             }

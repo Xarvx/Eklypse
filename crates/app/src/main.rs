@@ -51,7 +51,7 @@ fn window(paths: Paths, demo: Option<eklypse_ui::Demo>) -> anyhow::Result<()> {
     let locale = win::locale();
     #[cfg(not(windows))]
     let locale = std::env::var("LANG").unwrap_or_default();
-    let options = eklypse_ui::Options { paths, locale, sound: SOUND, demo };
+    let options = eklypse_ui::Options { paths, locale, sound: SOUND, drawing: DRAWING, demo };
     eklypse_ui::run(options).map_err(|e| anyhow::anyhow!("no se pudo abrir la ventana: {e}"))
 }
 
@@ -92,6 +92,24 @@ const SOUND: eklypse_ui::Sound = eklypse_ui::Sound {
     microphones: Vec::new,
     programs: |_| Vec::new(),
     ear: |_| Box::new(|| None),
+};
+
+#[cfg(windows)]
+const DRAWING: eklypse_ui::Drawing = eklypse_ui::Drawing {
+    scene: eklypse_recorder::controls,
+    pad: || {
+        let mut pads = eklypse_recorder::Pads::new();
+        Box::new(move || pads.as_mut()?.look())
+    },
+};
+
+#[cfg(not(windows))]
+const DRAWING: eklypse_ui::Drawing = eklypse_ui::Drawing {
+    scene: |style, accent, frame| {
+        let blank = eklypse_core::raster::Stamp { width: 1, pixels: vec![0] };
+        eklypse_core::controls::Scene::new(style, accent, frame, &|_| None, &|_, _| blank.clone())
+    },
+    pad: || Box::new(|| None),
 };
 
 /// `--demo página --shot archivo.png --size 1120x740 --lang en`

@@ -14,7 +14,9 @@ mod split;
 mod win;
 
 #[cfg(windows)]
-pub use win::{Device, Ear, Program, Sound, encoders, microphones, programs, run};
+pub use win::{
+    Device, Ear, Pads, Program, Sound, controls, encoders, microphones, programs, run, text,
+};
 
 #[cfg(not(windows))]
 mod other {

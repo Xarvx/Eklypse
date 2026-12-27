@@ -9,6 +9,7 @@ mod dial;
 mod icons;
 mod pages;
 mod player;
+mod preview;
 mod shelf;
 mod skin;
 mod sounds;
@@ -27,6 +28,7 @@ use eklypse_core::paths::Paths;
 use eklypse_core::protocol::{Event, Request, receive, send};
 use eklypse_core::raster::{Mark, mark};
 
+pub use preview::{Drawing, Joypad};
 pub use sounds::{Activity, Ear, Microphone, Program, Sound};
 
 /// Lo que la ventana necesita saber al arrancar.
@@ -35,6 +37,7 @@ pub struct Options {
     /// Idioma del sistema, como `es-ES`.
     pub locale: String,
     pub sound: Sound,
+    pub drawing: Drawing,
     pub demo: Option<Demo>,
 }
 

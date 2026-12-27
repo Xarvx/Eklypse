@@ -21,6 +21,7 @@ pub struct Profile {
     pub emblem: Emblem,
     pub capture: Capture,
     pub audio: Audio,
+    pub controls: Controls,
     pub look: Look,
     pub motion: Motion,
     pub hotkeys: Hotkeys,
@@ -36,6 +37,7 @@ impl Default for Profile {
             emblem: Emblem::default(),
             capture: Capture::default(),
             audio: Audio::default(),
+            controls: Controls::default(),
             look: Look::default(),
             motion: Motion::default(),
             hotkeys: Hotkeys::default(),
@@ -65,6 +67,8 @@ impl Profile {
         self.emblem.sanitize();
         self.capture.sanitize();
         self.audio.sanitize();
+        self.controls.scale = finite(self.controls.scale, 1.0)
+            .clamp(*Controls::SCALE.start(), *Controls::SCALE.end());
         self.look.tint = finite(self.look.tint, 0.85).clamp(0.0, 1.0);
         self.look.scale = finite(self.look.scale, 1.0).clamp(0.8, 1.5);
         self.motion.speed = finite(self.motion.speed, 1.0).clamp(0.5, 2.0);
@@ -187,8 +191,9 @@ impl Capture {
     }
 
     /// Tamaño estimado del búfer con estos ajustes, en bytes.
-    pub fn buffer_bytes(&self, width: u32, height: u32, audio_kbps: u32) -> u64 {
-        let bits = u64::from(self.bitrate(width, height)) + u64::from(audio_kbps) * 1_000;
+    pub fn buffer_bytes(&self, width: u32, height: u32, videos: u32, audio_kbps: u32) -> u64 {
+        let video = u64::from(self.bitrate(width, height)) * u64::from(videos);
+        let bits = video + u64::from(audio_kbps) * 1_000;
         // Se guarda algo más de lo pedido para poder cortar en un fotograma clave.
         bits / 8 * u64::from(self.seconds + 1)
     }
@@ -487,6 +492,68 @@ impl Audio {
     pub fn total_kbps(&self) -> u32 {
         self.kbps * self.tracks() as u32
     }
+}
+
+/// Las teclas, el ratón o el mando, dibujados en el clip según se usan.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Controls {
+    pub show: bool,
+    /// Cada vez se guardan dos clips iguales: uno con los controles y otro sin ellos.
+    pub both: bool,
+    pub board: Board,
+    pub mouse: bool,
+    /// Mientras se juega con un mando, enseñarlo en lugar del teclado.
+    pub pad: bool,
+    pub corner: Corner,
+    /// 1 es el tamaño normal.
+    pub scale: f32,
+}
+
+impl Default for Controls {
+    fn default() -> Self {
+        Self {
+            show: false,
+            both: false,
+            board: Board::Small,
+            mouse: true,
+            pad: true,
+            corner: Corner::BottomLeft,
+            scale: 1.0,
+        }
+    }
+}
+
+impl Controls {
+    pub const SCALE: std::ops::RangeInclusive<f32> = 0.6..=1.6;
+
+    /// Hay algo elegido que dibujar.
+    pub fn any(&self) -> bool {
+        self.show && (self.board != Board::None || self.mouse || self.pad)
+    }
+
+    /// Hacen falta dos vídeos: uno con ellos y otro sin nada.
+    pub fn twice(&self) -> bool {
+        self.both && self.any()
+    }
+
+    pub fn videos(&self) -> u32 {
+        1 + u32::from(self.twice())
+    }
+}
+
+/// Qué teclas se enseñan.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Board {
+    None,
+    /// Las que usa casi cualquier juego.
+    #[default]
+    Small,
+    /// La mitad izquierda del teclado.
+    Half,
+    /// Flechas y las cuatro de alrededor de la Z.
+    Arrows,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -846,11 +913,11 @@ mod tests {
     #[test]
     fn el_bufer_automatico_pasa_a_disco_si_es_enorme() {
         let mut capture = Capture::default();
-        let small = capture.buffer_bytes(1920, 1080, 160);
+        let small = capture.buffer_bytes(1920, 1080, 1, 160);
         assert!((50_000_000..60_000_000).contains(&small), "{small}");
         assert!(!capture.uses_disk(small));
         capture.seconds = 600;
-        assert!(capture.uses_disk(capture.buffer_bytes(1920, 1080, 160)));
+        assert!(capture.uses_disk(capture.buffer_bytes(1920, 1080, 1, 160)));
         capture.buffer = Buffer::Memory;
         assert!(!capture.uses_disk(u64::MAX));
     }

@@ -73,8 +73,11 @@ pub fn card(app: &mut App, ui: &mut Ui, rect: Rect, clip: &Clip) -> Option<Act> 
     )));
     lines.spacing_mut().item_spacing.y = 1.0;
     clipped(&mut lines, &clip.game, strong(14.5), skin.text);
-    let now = Local::now();
-    clipped(&mut lines, &when(clip.date(), now, Lang::current()), body(13.0), skin.dim);
+    let mut detail = when(clip.date(), Local::now(), Lang::current());
+    if clip.controls {
+        detail = format!("{detail} ({})", T::ClipWithControls.s());
+    }
+    clipped(&mut lines, &detail, body(13.0), skin.dim);
     painter.galley(pos2(words.right() - long.size().x, words.top() + 1.0), long, skin.dim);
 
     let mut act = None;

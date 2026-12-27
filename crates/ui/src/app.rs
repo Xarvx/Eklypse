@@ -15,6 +15,7 @@ use eklypse_core::{Game, Profile, Rgb, Settings};
 
 use crate::icons::{self, Icon};
 use crate::pages::{clips, credits, editor, games, home, profiles, settings};
+use crate::preview::Preview;
 use crate::shelf::{Picture, Shelf};
 use crate::skin::{Atmosphere, Once, Skin, body, mix, settle, strong};
 use crate::sounds::Sounds;
@@ -63,6 +64,7 @@ pub struct App {
     pub profiles: profiles::State,
     pub settings: settings::State,
     pub sounds: Sounds,
+    pub preview: Preview,
     link: Link,
     locale: String,
     loaded: bool,
@@ -94,6 +96,7 @@ impl App {
             profiles: profiles::State::default(),
             settings: settings::State::default(),
             sounds: Sounds::new(if options.demo.is_some() { demo::SOUND } else { options.sound }),
+            preview: Preview::new(options.drawing),
             link,
             locale: options.demo.as_ref().and_then(|d| d.locale.clone()).unwrap_or(options.locale),
             loaded: false,
@@ -219,7 +222,7 @@ impl App {
     }
 
     /// Juego cuyos colores manda ahora: el que se está mirando o el que corre.
-    fn tint(&self) -> Option<CoverColors> {
+    pub fn tint(&self) -> Option<CoverColors> {
         let looked = match (&self.editor, self.page) {
             (Some(editor), _) => self.game(&editor.clip.game_id),
             (None, Page::Games) => self.games.chosen.as_deref().and_then(|id| self.game(id)),
@@ -297,10 +300,13 @@ impl eframe::App for App {
             self.system_accent = sys::accent();
             self.air.system = sys::animations();
         }
-        // El micrófono no se queda abierto al irse a otra parte.
-        let testing = self.page == Page::Settings && self.settings.tab == settings::Tab::Sound;
-        if !testing || self.editor.is_some() {
+        // El micrófono no se queda abierto al irse a otra parte, ni se sigue mirando el mando.
+        let settings = self.page == Page::Settings && self.editor.is_none();
+        if !settings || self.settings.tab != settings::Tab::Sound {
             self.sounds.test = None;
+        }
+        if !settings || self.settings.tab != settings::Tab::Controls {
+            self.preview.close();
         }
         let profile = self.profile();
         let (look, motion) = (profile.look.clone(), profile.motion.clone());

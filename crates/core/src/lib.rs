@@ -8,6 +8,7 @@
 
 pub mod clip;
 pub mod color;
+pub mod controls;
 pub mod game;
 pub mod hotkey;
 pub mod i18n;

@@ -33,6 +33,9 @@ pub struct Clip {
     pub bytes: u64,
     pub size: (u32, u32),
     pub hevc: bool,
+    /// Lleva las teclas, el ratón o el mando dibujados.
+    #[serde(default)]
+    pub controls: bool,
     pub wave: Vec<u8>,
 }
 
@@ -62,6 +65,7 @@ impl Clip {
             bytes: meta.len(),
             size: video.size,
             hevc: matches!(video.entry.get(4..8), Some(b"hvc1" | b"hev1")),
+            controls: movie.tags.controls,
             wave: movie.tags.wave.clone(),
             path: path.to_path_buf(),
         })

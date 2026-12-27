@@ -4,6 +4,8 @@
 //! Las formas son funciones de distancia, así que salen suaves a cualquier
 //! tamaño sin cargar ninguna librería gráfica en el proceso residente.
 
+use std::ops::Range;
+
 use crate::color::Rgb;
 use crate::palette::CoverColors;
 
@@ -37,10 +39,10 @@ impl Canvas {
         self.paint(color, |x, y| (0.5 - sdf(x, y)).clamp(0.0, 1.0) * alpha);
     }
 
-    /// Estampa una máscara de 8 bits, que es como llega el texto.
-    pub fn stamp(&mut self, color: Rgb, left: usize, top: usize, mask: &Mask<'_>) {
+    /// Estampa un texto ya dibujado.
+    pub fn stamp(&mut self, color: Rgb, left: usize, top: usize, stamp: &Stamp) {
         let source = [color.0, color.1, color.2].map(|c| f32::from(c) / 255.0);
-        for (row, line) in mask.pixels.chunks_exact(mask.width).enumerate() {
+        for (row, line) in stamp.pixels.chunks_exact(stamp.width).enumerate() {
             for (col, &value) in line.iter().enumerate() {
                 let (x, y) = (left + col, top + row);
                 if value > 0 && x < self.width && y < self.height {
@@ -82,10 +84,29 @@ impl Canvas {
     }
 }
 
-/// Máscara de cobertura de 8 bits.
-pub struct Mask<'a> {
+/// Un texto dibujado: cuánto cubre cada píxel, de 0 a 255.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stamp {
     pub width: usize,
-    pub pixels: &'a [u8],
+    pub pixels: Vec<u8>,
+}
+
+impl Stamp {
+    pub fn height(&self) -> usize {
+        self.pixels.len() / self.width
+    }
+
+    /// Lo que de verdad tiene tinta: columnas y filas. `None` si está en blanco.
+    pub fn ink(&self) -> Option<(Range<usize>, Range<usize>)> {
+        let mut found: Option<(Range<usize>, Range<usize>)> = None;
+        for (i, _) in self.pixels.iter().enumerate().filter(|(_, value)| **value > 40) {
+            let (x, y) = (i % self.width, i / self.width);
+            let (columns, rows) = found.get_or_insert((x..x + 1, y..y + 1));
+            *columns = columns.start.min(x)..columns.end.max(x + 1);
+            rows.end = y + 1;
+        }
+        found
+    }
 }
 
 fn blend(dst: &mut [f32; 4], src: [f32; 3], a: f32) {
@@ -205,9 +226,19 @@ mod tests {
     }
 
     #[test]
-    fn mascara_fuera_del_lienzo_no_rompe() {
+    fn un_texto_fuera_del_lienzo_no_rompe() {
         let mut canvas = Canvas::new(2, 2);
-        canvas.stamp(Rgb::WHITE, 1, 1, &Mask { width: 3, pixels: &[255; 9] });
+        canvas.stamp(Rgb::WHITE, 1, 1, &Stamp { width: 3, pixels: vec![255; 9] });
         assert_eq!(canvas.to_rgba()[12..16], [255; 4]);
+    }
+
+    #[test]
+    fn la_tinta_de_un_texto() {
+        let mut stamp = Stamp { width: 5, pixels: vec![0; 20] };
+        assert_eq!(stamp.ink(), None);
+        for i in [7, 11, 13] {
+            stamp.pixels[i] = 200;
+        }
+        assert_eq!(stamp.ink(), Some((1..4, 1..3)));
     }
 }

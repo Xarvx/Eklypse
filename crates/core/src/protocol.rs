@@ -12,9 +12,10 @@ use std::path::PathBuf;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
+use crate::color::Rgb;
 use crate::game::Game;
 use crate::i18n::{Lang, T};
-use crate::profile::{Audio, Capture, Codec, Profile};
+use crate::profile::{Audio, Capture, Codec, Controls, Profile};
 use crate::settings::Settings;
 
 /// De la ventana al proceso central.
@@ -129,6 +130,10 @@ pub enum Problem {
     HotkeyTaken,
     /// Windows tiene cerrado el micrófono a las aplicaciones de escritorio.
     MicDenied,
+    /// La tarjeta gráfica no sabe poner nada encima del vídeo.
+    NoControls,
+    /// No se puede codificar un segundo vídeo a la vez.
+    NoTwin,
     NotSupported,
     Unexpected,
 }
@@ -144,6 +149,8 @@ impl Problem {
             Self::NothingToSave => (T::ProblemNothing, T::ProblemNothingHint),
             Self::HotkeyTaken => (T::ProblemHotkey, T::ProblemHotkeyHint),
             Self::MicDenied => (T::ProblemMic, T::ProblemMicHint),
+            Self::NoControls => (T::ProblemControls, T::ProblemControlsHint),
+            Self::NoTwin => (T::ProblemTwin, T::ProblemTwinHint),
             Self::NotSupported => (T::ProblemSupport, T::ProblemSupportHint),
             Self::Unexpected => (T::ProblemUnexpected, T::ProblemUnexpectedHint),
         };
@@ -167,6 +174,9 @@ pub struct SavedClip {
     pub bytes: u64,
     /// Es una grabación larga, no un clip del búfer.
     pub recording: bool,
+    /// El mismo clip con los controles dibujados, si se guardan los dos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub copy: Option<PathBuf>,
 }
 
 /// Del proceso central al grabador.
@@ -197,6 +207,9 @@ pub struct Job {
     pub lang: Lang,
     pub capture: Capture,
     pub audio: Audio,
+    pub controls: Controls,
+    /// De qué color se encienden los controles.
+    pub accent: Rgb,
     pub folder: PathBuf,
     pub template: String,
     /// Carpeta para miniaturas y para el búfer en disco.

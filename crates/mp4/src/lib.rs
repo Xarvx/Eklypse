@@ -82,6 +82,8 @@ pub struct Tags {
     pub game_id: String,
     /// Volumen a lo largo del clip, [`Tags::WAVE_RATE`] valores por segundo.
     pub wave: Vec<u8>,
+    /// Lleva dibujados los controles, y hay otro clip igual sin ellos.
+    pub controls: bool,
 }
 
 impl Tags {
@@ -130,6 +132,7 @@ mod tests {
             game: "Pokémon™ 原神".into(),
             game_id: "steam-620".into(),
             wave: (0..16).collect(),
+            controls: true,
         };
         (vec![video, audio], tags)
     }

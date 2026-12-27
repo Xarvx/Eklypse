@@ -9,7 +9,8 @@ use std::cell::RefCell;
 
 use eklypse_core::color::Rgb;
 use eklypse_core::profile::{Corner, MotionKind};
-use eklypse_core::raster::{self, Canvas, Mark, Mask};
+use eklypse_core::raster::{self, Canvas, Mark};
+use eklypse_recorder::text::{line, surface};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{
     DWM_BB_BLURREGION, DWM_BB_ENABLE, DWM_BLURBEHIND, DwmEnableBlurBehindWindow,
@@ -20,7 +21,6 @@ use windows::Win32::UI::HiDpi::{GetDpiForMonitor, MDT_EFFECTIVE_DPI};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, PCWSTR, w};
 
-use super::wide;
 use crate::brain::{Alert, Tone};
 
 const CLASS: PCWSTR = w!("EklypseAviso");
@@ -245,32 +245,6 @@ impl Shown {
     }
 }
 
-/// Mapa de bits de 32 bits en el que GDI puede dibujar y nosotros escribir.
-unsafe fn surface(w: i32, h: i32) -> windows::core::Result<(HDC, HBITMAP, &'static mut [u8])> {
-    let header = BITMAPINFO {
-        bmiHeader: BITMAPINFOHEADER {
-            biSize: size_of::<BITMAPINFOHEADER>() as u32,
-            biWidth: w,
-            biHeight: -h,
-            biPlanes: 1,
-            biBitCount: 32,
-            biCompression: BI_RGB.0,
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-    // SAFETY: los píxeles viven tanto como el mapa de bits; quien llama no usa
-    // la referencia después de borrarlo.
-    unsafe {
-        let mut bits = std::ptr::null_mut();
-        let bitmap = CreateDIBSection(None, &header, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        let memory = CreateCompatibleDC(None);
-        SelectObject(memory, bitmap.into());
-        let pixels = std::slice::from_raw_parts_mut(bits.cast::<u8>(), (w * h * 4) as usize);
-        Ok((memory, bitmap, pixels))
-    }
-}
-
 fn paint(alert: &Alert, scale: f32) -> windows::core::Result<Canvas> {
     let px = |v: f32| v * scale;
     let accent = if alert.tone == Tone::Problem { Rgb(255, 122, 92) } else { alert.accent };
@@ -294,68 +268,11 @@ fn paint(alert: &Alert, scale: f32) -> windows::core::Result<Canvas> {
     let block = title.height() + detail.height();
     let top = ((height - block as f32) / 2.0).max(0.0) as usize;
     let left = text_left as usize;
-    canvas.stamp(Rgb::WHITE, left, top, &title.mask());
+    canvas.stamp(Rgb::WHITE, left, top, &title);
     if detail.width > 1 {
-        canvas.stamp(Rgb(178, 178, 186), left, top + title.height(), &detail.mask());
+        canvas.stamp(Rgb(178, 178, 186), left, top + title.height(), &detail);
     }
     Ok(canvas)
-}
-
-/// Un renglón de texto como máscara de cobertura.
-struct Line {
-    width: usize,
-    pixels: Vec<u8>,
-}
-
-impl Line {
-    fn height(&self) -> usize {
-        self.pixels.len() / self.width
-    }
-
-    fn mask(&self) -> Mask<'_> {
-        Mask { width: self.width, pixels: &self.pixels }
-    }
-}
-
-fn line(text: &str, size: f32, weight: i32, limit: i32) -> windows::core::Result<Line> {
-    let mut font = LOGFONTW {
-        lfHeight: -size.round() as i32,
-        lfWeight: weight,
-        lfQuality: ANTIALIASED_QUALITY,
-        ..Default::default()
-    };
-    for (slot, unit) in font.lfFaceName.iter_mut().zip("Bahnschrift".encode_utf16()) {
-        *slot = unit;
-    }
-    let mut text = wide(text);
-    text.pop();
-    if text.is_empty() {
-        return Ok(Line { width: 1, pixels: vec![0; 1] });
-    }
-    // SAFETY: todos los objetos de GDI se crean y se borran aquí.
-    unsafe {
-        let font = CreateFontIndirectW(&font);
-        let probe = CreateCompatibleDC(None);
-        SelectObject(probe, font.into());
-        let mut area = RECT { right: limit, ..Default::default() };
-        let flags = DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
-        DrawTextW(probe, &mut text, &mut area, flags | DT_CALCRECT);
-        let _ = DeleteDC(probe);
-        let (w, h) = (area.right.clamp(1, limit), area.bottom.max(1));
-        let (memory, bitmap, pixels) = surface(w, h)?;
-        SelectObject(memory, font.into());
-        SetTextColor(memory, COLORREF(0x00FF_FFFF));
-        SetBkMode(memory, TRANSPARENT);
-        let mut area = RECT { right: w, bottom: h, ..Default::default() };
-        DrawTextW(memory, &mut text, &mut area, flags);
-        let _ = GdiFlush();
-        // Blanco sobre negro: cualquier canal es la cobertura.
-        let coverage = pixels.iter().skip(1).step_by(4).copied().collect();
-        let _ = DeleteDC(memory);
-        let _ = DeleteObject(bitmap.into());
-        let _ = DeleteObject(font.into());
-        Ok(Line { width: w as usize, pixels: coverage })
-    }
 }
 
 #[cfg(test)]

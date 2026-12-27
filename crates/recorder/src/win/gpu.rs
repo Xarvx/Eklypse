@@ -11,6 +11,8 @@ use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::HMONITOR;
 use windows::core::Interface;
 
+use super::layer::Layer;
+
 pub struct Gpu {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
@@ -109,6 +111,9 @@ pub struct CursorImage {
     pub height: u32,
 }
 
+/// Lo que se puede llegar a poner encima del vídeo: los controles y el cursor.
+const LAYERS: usize = 2;
+
 /// Convierte y escala BGRA → NV12 con el hardware de vídeo de la GPU.
 pub struct Converter {
     video: ID3D11VideoDevice,
@@ -116,8 +121,9 @@ pub struct Converter {
     pool: ID3D11VideoProcessorEnumerator,
     processor: ID3D11VideoProcessor,
     output: (u32, u32),
-    /// El hardware sabe mezclar una segunda imagen con transparencia.
-    layers: bool,
+    /// Cuántas imágenes con transparencia sabe poner encima el hardware, sin contar más
+    /// de las que hacen falta.
+    layers: usize,
     /// Últimas vistas creadas: las texturas se repiten en cada fotograma.
     views: Vec<(*mut core::ffi::c_void, ID3D11VideoProcessorInputView)>,
     /// Lo mismo para las de salida, que también distinguen la capa.
@@ -151,7 +157,7 @@ impl Converter {
                 &processor,
                 DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
             );
-            for stream in 0..2 {
+            for stream in 0..=LAYERS as u32 {
                 extended.VideoProcessorSetStreamColorSpace1(
                     &processor,
                     stream,
@@ -164,9 +170,9 @@ impl Converter {
                 );
                 // Sin «mejoras» del controlador: ni realce ni contraste automático.
                 context.VideoProcessorSetStreamAutoProcessingMode(&processor, stream, false);
+                context.VideoProcessorSetStreamAlpha(&processor, stream, stream > 0, 1.0);
             }
-            context.VideoProcessorSetStreamAlpha(&processor, 1, true, 1.0);
-            let layers = caps.MaxInputStreams >= 2;
+            let layers = (caps.MaxInputStreams.saturating_sub(1) as usize).min(LAYERS);
             Ok(Self {
                 video,
                 context,
@@ -180,8 +186,9 @@ impl Converter {
         }
     }
 
-    pub fn can_draw_cursor(&self) -> bool {
-        self.layers
+    /// Se puede poner algo encima del vídeo.
+    pub fn can_layer(&self) -> bool {
+        self.layers > 0
     }
 
     fn input_view(&mut self, texture: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
@@ -208,7 +215,7 @@ impl Converter {
             )?;
         }
         let view = view.context("vista de entrada vacía")?;
-        if self.views.len() >= 6 {
+        if self.views.len() >= 8 {
             self.views.remove(0);
         }
         self.views.push((key, view.clone()));
@@ -245,18 +252,21 @@ impl Converter {
             )?;
         }
         let view = view.context("vista de salida vacía")?;
-        if self.targets.len() >= 16 {
+        // Dos codificadores con diez texturas cada uno, y algo de margen.
+        if self.targets.len() >= 24 {
             self.targets.remove(0);
         }
         self.targets.push((key, slice, view.clone()));
         Ok(view)
     }
 
-    /// Dibuja `source` (recortado a `crop`) y, si toca, el cursor.
+    /// Dibuja `source` (recortado a `crop`) y encima lo que toque: los controles y el
+    /// cursor.
     pub fn convert(
         &mut self,
         source: &ID3D11Texture2D,
         crop: RECT,
+        controls: Option<&Layer>,
         cursor: Option<(&CursorImage, (i32, i32))>,
         target: &ID3D11Texture2D,
         slice: u32,
@@ -270,23 +280,30 @@ impl Converter {
         let (dx, dy) = (((ow - dw) / 2) & !1, ((oh - dh) / 2) & !1);
         let dest = RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh };
 
-        let view = self.input_view(source)?;
-        let mut streams = vec![stream(view)];
+        // De abajo arriba. Si no caben todas, se queda sin sitio el cursor.
+        let mut layers = vec![(self.input_view(source)?, crop, dest)];
+        if let Some(layer) = controls.filter(|_| layers.len() <= self.layers) {
+            layers.push((self.input_view(&layer.texture)?, layer.from, layer.to));
+        }
+        if let Some((image, at)) = cursor.filter(|_| layers.len() <= self.layers)
+            && let Some((from, to)) = place_cursor(image, at, crop, dest, scale)
+        {
+            layers.push((self.input_view(&image.texture)?, from, to));
+        }
         let out = self.output_view(target, slice)?;
-        let (context, processor) = (self.context.clone(), self.processor.clone());
-        // SAFETY: rectángulos y descriptores viven durante cada llamada.
-        let result = unsafe {
-            context.VideoProcessorSetStreamSourceRect(&processor, 0, true, Some(&crop));
-            context.VideoProcessorSetStreamDestRect(&processor, 0, true, Some(&dest));
-            if let Some((image, (x, y))) = cursor.filter(|_| self.layers)
-                && let Some((from, to)) = place_cursor(image, (x, y), crop, dest, scale)
-            {
-                context.VideoProcessorSetStreamSourceRect(&processor, 1, true, Some(&from));
-                context.VideoProcessorSetStreamDestRect(&processor, 1, true, Some(&to));
-                streams.push(stream(self.input_view(&image.texture)?));
+        let (context, processor) = (&self.context, &self.processor);
+        let mut streams = Vec::with_capacity(layers.len());
+        for (view, from, to) in layers {
+            let number = streams.len() as u32;
+            // SAFETY: los rectángulos viven durante cada llamada.
+            unsafe {
+                context.VideoProcessorSetStreamSourceRect(processor, number, true, Some(&from));
+                context.VideoProcessorSetStreamDestRect(processor, number, true, Some(&to));
             }
-            context.VideoProcessorBlt(&processor, &out, 0, &streams)
-        };
+            streams.push(stream(view));
+        }
+        // SAFETY: las vistas y los descriptores viven durante la llamada.
+        let result = unsafe { context.VideoProcessorBlt(processor, &out, 0, &streams) };
         for s in &mut streams {
             // SAFETY: cada vista se clonó para esta llamada y se libera una vez.
             unsafe { ManuallyDrop::drop(&mut s.pInputSurface) };

@@ -372,10 +372,11 @@ fn udta(b: &mut Buf, tags: &Tags) {
                         nested(b, name, |b| data(b, 1, value.as_bytes()));
                     }
                 }
-                let own: [(&str, u32, &[u8]); 3] = [
+                let own: [(&str, u32, &[u8]); 4] = [
                     ("game", 1, tags.game.as_bytes()),
                     ("game_id", 1, tags.game_id.as_bytes()),
                     ("wave", 0, &tags.wave),
+                    ("controls", 1, if tags.controls { b"1" } else { b"" }),
                 ];
                 for (name, kind, value) in own {
                     if !value.is_empty() {

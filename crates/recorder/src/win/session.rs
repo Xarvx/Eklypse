@@ -11,8 +11,9 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
+use chrono::Local;
 use eklypse_core::profile::{Audio, Method, Timing};
-use eklypse_core::protocol::{BufferStatus, Job, Order, Problem, Report, VideoInfo};
+use eklypse_core::protocol::{BufferStatus, Job, Order, Problem, Report, SavedClip, VideoInfo};
 use windows::Win32::Foundation::{HWND, POINT, RECT, WAIT_OBJECT_0};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::{
@@ -35,12 +36,13 @@ use windows::core::PCWSTR;
 use super::audio::Listener;
 use super::encoder::{Encoder, Settings};
 use super::gpu::{Converter, Gpu};
+use super::layer::Overlay;
 use super::screen::{Grab, Screen};
 use super::window::{Window, borderless};
 use super::{Owned, now};
 use crate::cadence::{Cadence, Sight};
 use crate::mix::Layout;
-use crate::ring::{Ring, Spool};
+use crate::ring::{Ring, Spool, TWIN};
 use crate::save::{self, Format, Recording};
 use crate::split::PATIENCE;
 use crate::{SECOND, nal};
@@ -108,7 +110,8 @@ impl Timeline {
 pub struct Shared {
     pub timeline: Timeline,
     ring: Mutex<Ring>,
-    recording: Mutex<Option<Recording>>,
+    /// La grabación larga: un archivo por cada vídeo. Vacío si no se está grabando.
+    recording: Mutex<Vec<Recording>>,
     disk_failed: AtomicBool,
     /// Hasta dónde está ya mezclado el sonido.
     pub mixed: AtomicI64,
@@ -121,7 +124,7 @@ impl Shared {
         self.ring.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn recording(&self) -> MutexGuard<'_, Option<Recording>> {
+    fn recording(&self) -> MutexGuard<'_, Vec<Recording>> {
         self.recording.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -141,7 +144,7 @@ impl Shared {
         let mut ring = self.ring();
         match ring.push(track, time, hint, fill) {
             Ok(packet) => {
-                if let Some(recording) = &*self.recording() {
+                for recording in &*self.recording() {
                     recording.push(track, time, packet.key, ring.last_bytes(&packet));
                 }
             }
@@ -292,6 +295,10 @@ struct Live {
     source: Source,
     converter: Converter,
     encoder: Encoder,
+    /// El que hace el mismo vídeo sin los controles, si se guardan los dos.
+    twin: Option<Encoder>,
+    /// Los controles que se dibujan encima.
+    overlay: Option<Overlay>,
     shared: Arc<Shared>,
     gpu: Gpu,
     cadence: Cadence,
@@ -329,12 +336,13 @@ enum Step {
     Hidden,
 }
 
-fn window_of(job: &Job) -> HWND {
+pub fn window_of(job: &Job) -> HWND {
     HWND(job.window as usize as *mut _)
 }
 
 impl Live {
-    fn new(job: &Job) -> Result<Self> {
+    /// Prepara una captura. Lo que no se pueda hacer, pero no la impida, se cuenta.
+    fn new(job: &Job, report: &Reporter) -> Result<Self> {
         // Lo primero: arrancar lleva su tiempo, y podría ponerse algo delante.
         let mut seen = Front::default();
         seen.saw(front(), job.pid);
@@ -374,11 +382,25 @@ impl Live {
         let settings = Settings { codec: capture.codec, size, fps: capture.fps, bitrate };
         let encoder = Encoder::new(&gpu, &settings)?;
         let converter = Converter::new(&gpu, input, size, capture.fps)?;
-        if capture.cursor && !drawn_by_system && !converter.can_draw_cursor() {
+        if capture.cursor && !drawn_by_system && !converter.can_layer() {
             log::info!("esta GPU no puede superponer el cursor");
         }
+        if job.controls.any() && !converter.can_layer() {
+            report(Report::Trouble(Problem::NoControls));
+        }
+        let mut twin = None;
+        if job.controls.twice() && converter.can_layer() {
+            match Encoder::new(&gpu, &settings) {
+                Ok(encoder) => twin = Some(encoder),
+                Err(e) => {
+                    log::warn!("no se puede codificar otro vídeo a la vez: {e:#}");
+                    report(Report::Trouble(Problem::NoTwin));
+                }
+            }
+        }
 
-        let estimate = capture.buffer_bytes(size.0, size.1, job.audio.total_kbps());
+        let videos = 1 + u32::from(twin.is_some());
+        let estimate = capture.buffer_bytes(size.0, size.1, videos, job.audio.total_kbps());
         let spool = capture
             .uses_disk(estimate)
             .then(|| Spool::create(&job.cache))
@@ -398,7 +420,7 @@ impl Live {
         let shared = Arc::new(Shared {
             timeline: Timeline::new(),
             ring: Mutex::new(Ring::new(i64::from(capture.seconds) * SECOND, spool)),
-            recording: Mutex::new(None),
+            recording: Mutex::default(),
             disk_failed: AtomicBool::new(false),
             mixed: AtomicI64::new(i64::MAX),
             mic_denied: AtomicBool::new(false),
@@ -406,12 +428,14 @@ impl Live {
         let layout = Layout::new(&job.audio);
         let listener = Listener::start(&job.audio, &layout, job.pid, shared.clone());
         let start = now();
-        Ok(Self {
+        let mut live = Self {
             listener,
             layout,
             source,
             converter,
             encoder,
+            twin,
+            overlay: None,
             shared,
             gpu,
             cadence: Cadence::new(capture.fps, capture.timing == Timing::Constant),
@@ -432,11 +456,30 @@ impl Live {
             saves: Vec::new(),
             record_soon: false,
             lost_until: 0,
-        })
+        };
+        live.dress(job);
+        Ok(live)
     }
 
-    fn step(&mut self, job: &Job, watch: bool, report: &Reporter) -> Result<Step> {
+    /// Prepara los controles que se dibujan encima. Se pueden cambiar en marcha sin perder
+    /// lo grabado.
+    fn dress(&mut self, job: &Job) {
+        // Primero se suelta el de antes: Windows solo avisa a una ventana de cada programa.
+        self.overlay = None;
+        if job.controls.any() && self.converter.can_layer() {
+            self.overlay = Overlay::new(job, (self.info.width, self.info.height))
+                .inspect_err(|e| log::warn!("sin controles en el vídeo: {e:#}"))
+                .ok();
+        }
+    }
+
+    /// Un paso de la captura. `playing` dice si hay un juego delante: grabando el escritorio
+    /// puede no haberlo, y entonces lo que se escriba no se enseña.
+    fn step(&mut self, job: &Job, watch: bool, playing: bool, report: &Reporter) -> Result<Step> {
         self.rest()?;
+        if let Some(overlay) = &mut self.overlay {
+            if playing { overlay.gather() } else { overlay.rest() }
+        }
         let grabbed = self.grab()?;
         // Después de coger la imagen, no antes. El aviso del proceso central tarda un
         // par de ellas en llegar.
@@ -459,16 +502,21 @@ impl Live {
         let turn = self.cadence.turn(sight, timeline.current());
         self.due = timeline.real(turn.wake);
         for slot in turn.repeats {
-            self.encoder.repeat(self.cadence.time_of(slot))?;
+            let time = self.cadence.time_of(slot);
+            self.encoder.repeat(time)?;
+            if let Some(twin) = &mut self.twin {
+                twin.repeat(time)?;
+            }
         }
         if let (Some(time), Grab::Frame(texture, ..) | Grab::Pointer(texture)) =
             (turn.draw, &grabbed)
         {
-            self.draw(texture, time)?;
+            self.draw(texture, time, playing)?;
         }
         drop(grabbed);
         self.release();
-        if !self.announced && self.encoder.params.complete(job.capture.codec) {
+        let ready = |encoder: &Encoder| encoder.params.complete(job.capture.codec);
+        if !self.announced && ready(&self.encoder) && self.twin.as_ref().is_none_or(ready) {
             self.announced = true;
             report(Report::Live(self.info.clone()));
         }
@@ -482,7 +530,9 @@ impl Live {
     /// Duerme hasta que pueda haber otra imagen. Si al codificador le quedan en
     /// cola, se le van dando por el camino: algunos solo admiten una cada vez.
     fn rest(&mut self) -> Result<()> {
-        while self.encoder.behind() && now() + SERVE < self.due {
+        let behind =
+            |live: &Self| live.encoder.behind() || live.twin.as_ref().is_some_and(Encoder::behind);
+        while behind(self) && now() + SERVE < self.due {
             self.sleeper.until(now() + SERVE);
             self.collect()?;
         }
@@ -490,14 +540,24 @@ impl Live {
         self.collect()
     }
 
-    fn draw(&mut self, texture: &ID3D11Texture2D, time: i64) -> Result<()> {
-        let Some((sample, target, slice)) = self.encoder.blank() else { return Ok(()) };
+    fn draw(&mut self, texture: &ID3D11Texture2D, time: i64, playing: bool) -> Result<()> {
         let cursor = match &self.source {
             Source::Screen(Some(s)) => s.cursor.as_ref().zip(s.cursor_at),
             _ => None,
         };
-        self.converter.convert(texture, self.crop, cursor, &target, slice)?;
-        self.encoder.feed(sample, time)
+        let controls = match &mut self.overlay {
+            Some(overlay) if playing => overlay.draw(&self.gpu)?,
+            _ => None,
+        };
+        let videos = [(Some(&mut self.encoder), controls), (self.twin.as_mut(), None)];
+        for (encoder, controls) in videos {
+            let Some(encoder) = encoder else { continue };
+            // Si uno no da abasto, el otro sigue.
+            let Some((sample, target, slice)) = encoder.blank() else { continue };
+            self.converter.convert(texture, self.crop, controls, cursor, &target, slice)?;
+            encoder.feed(sample, time)?;
+        }
+        Ok(())
     }
 
     fn grab(&mut self) -> Result<Grab> {
@@ -548,12 +608,21 @@ impl Live {
     /// Lleva al búfer lo que el codificador tenga listo.
     fn collect(&mut self) -> Result<()> {
         let (shared, codec) = (&self.shared, self.info.codec);
-        self.encoder.drain(|frame| {
-            shared.store(0, frame.time, frame.data.len() + 64, |out| {
-                nal::append(codec, frame.data, out) || frame.key
-            });
-            Ok(())
-        })
+        for (track, encoder) in [(0, Some(&mut self.encoder)), (TWIN, self.twin.as_mut())] {
+            let Some(encoder) = encoder else { continue };
+            encoder.drain(|frame| {
+                shared.store(track, frame.time, frame.data.len() + 64, |out| {
+                    nal::append(codec, frame.data, out) || frame.key
+                });
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Imágenes nuevas que no se han podido codificar.
+    fn lost(&self) -> u64 {
+        self.encoder.tally.dropped + self.twin.as_ref().map_or(0, |twin| twin.tally.dropped)
     }
 
     fn housekeeping(
@@ -577,13 +646,13 @@ impl Live {
         if real >= self.next_count {
             // Sin esto, un clip a tirones no tendría explicación.
             self.next_count = real + COUNT;
-            let lost = self.encoder.tally.dropped - self.counted;
+            let lost = self.lost() - self.counted;
             self.counted += lost;
             if lost > 0 {
                 log::warn!("{lost} imágenes perdidas en un minuto: el codificador no da abasto");
             }
         }
-        let failed = self.shared.recording().as_ref().is_some_and(Recording::failed);
+        let failed = self.shared.recording().iter().any(Recording::failed);
         if failed {
             self.stop_recording(report);
         }
@@ -618,27 +687,37 @@ impl Live {
     }
 
     fn status(&self) -> BufferStatus {
-        let recording = self.shared.recording().as_ref().map(|r| r.started);
+        let recording = self.shared.recording().first().map(|r| r.started);
         let ring = self.shared.ring();
         BufferStatus {
             seconds: ring.seconds(),
             bytes: ring.bytes(),
             levels: ring.per_second(),
-            dropped: self.encoder.tally.dropped as u32,
+            dropped: self.lost() as u32,
             recording: recording
                 .map(|s| (self.shared.timeline.current() - s) as f32 / SECOND as f32),
         }
     }
 
-    fn format(&self, job: &Job) -> Format {
-        Format {
+    /// Los vídeos que hay que guardar. Si son dos, primero el que no lleva nada encima.
+    fn formats(&self, job: &Job) -> Vec<Format> {
+        let main = Format {
             width: self.info.width,
             height: self.info.height,
             fps: self.info.fps,
             codec: self.info.codec,
             params: self.encoder.params.clone(),
             audio: self.layout.describe(&job.audio),
-        }
+            track: 0,
+            marked: self.twin.is_some(),
+        };
+        let clean = self.twin.as_ref().map(|twin| Format {
+            params: twin.params.clone(),
+            track: TWIN,
+            marked: false,
+            ..main.clone()
+        });
+        clean.into_iter().chain([main]).collect()
     }
 
     /// Se captura lo que se ve en la pantalla, sea del juego o no.
@@ -708,10 +787,14 @@ impl Live {
             let (_, to) = self.saves.remove(i);
             let from = to - i64::from(job.capture.seconds) * SECOND;
             let shot = self.shared.ring().snapshot(from, to);
-            let (format, job, report) = (self.format(job), job.clone(), report.clone());
-            let write = move || {
-                let result = shot.and_then(|shot| save::clip(&shot, &format, &job, to));
-                finish(result, &report);
+            let (formats, job, report) = (self.formats(job), job.clone(), report.clone());
+            let write = move || match shot {
+                Ok(shot) => {
+                    let when = Local::now();
+                    let save = |format| save::clip(&shot, format, &job, to, when);
+                    finish(formats.iter().map(save), &report);
+                }
+                Err(e) => finish([Err(e)], &report),
             };
             match thread::Builder::new().name("guardar".into()).spawn(write) {
                 Ok(writer) => writers.push(writer),
@@ -724,17 +807,23 @@ impl Live {
 
     fn start_recording(&mut self, job: &Job, report: &Reporter) {
         let mut slot = self.shared.recording();
-        if slot.is_some() {
+        if !slot.is_empty() {
             return;
         }
         if !self.announced {
             self.record_soon = true;
             return;
         }
-        match Recording::start(&self.format(job), job, self.shared.timeline.current()) {
-            Ok(recording) => {
-                *slot = Some(recording);
+        let (start, when) = (self.shared.timeline.current(), Local::now());
+        let files = self.formats(job).into_iter();
+        let files = files.map(|format| Recording::start(format, job, start, when));
+        match files.collect::<io::Result<Vec<_>>>() {
+            Ok(files) => {
+                *slot = files;
                 self.encoder.force_key();
+                if let Some(twin) = &self.twin {
+                    twin.force_key();
+                }
                 report(Report::Recording(true));
             }
             Err(e) => report(Report::Trouble(save::problem(&e))),
@@ -743,10 +832,11 @@ impl Live {
 
     fn stop_recording(&mut self, report: &Reporter) {
         self.record_soon = false;
-        if let Some(recording) = self.shared.recording().take() {
+        let files = std::mem::take(&mut *self.shared.recording());
+        if !files.is_empty() {
             report(Report::Recording(false));
             let report = report.clone();
-            thread::spawn(move || finish(recording.finish(), &report));
+            thread::spawn(move || finish(files.into_iter().map(Recording::finish), &report));
         }
     }
 }
@@ -766,13 +856,24 @@ impl Drop for Live {
     }
 }
 
-fn finish(result: io::Result<eklypse_core::protocol::SavedClip>, report: &Reporter) {
-    match result {
-        Ok(clip) => report(Report::Saved(Box::new(clip))),
-        Err(e) => {
-            log::error!("no se pudo guardar: {e}");
-            report(Report::Trouble(save::problem(&e)));
+/// Cuenta cómo ha ido un guardado. Aunque sean dos vídeos de lo mismo, solo se avisa una vez.
+fn finish(files: impl IntoIterator<Item = io::Result<SavedClip>>, report: &Reporter) {
+    let (mut saved, mut problem) = (None::<SavedClip>, None);
+    for file in files {
+        match (file, &mut saved) {
+            (Ok(clip), Some(first)) => first.copy = Some(clip.path),
+            (Ok(clip), none) => *none = Some(clip),
+            (Err(e), _) => {
+                log::error!("no se pudo guardar: {e}");
+                problem = problem.or(Some(save::problem(&e)));
+            }
         }
+    }
+    if let Some(clip) = saved {
+        report(Report::Saved(Box::new(clip)));
+    }
+    if let Some(problem) = problem {
+        report(Report::Trouble(problem));
     }
 }
 
@@ -874,11 +975,19 @@ impl Server {
                 let same = self.job.as_ref().is_some_and(|old| {
                     old.pid == job.pid
                         && old.capture == job.capture
+                        && old.controls.twice() == job.controls.twice()
                         && self.live.as_mut().is_none_or(|live| {
                             (old.audio == job.audio || live.hear(&job.audio))
                                 && (old.window == job.window || live.follow(&job))
                         })
                 });
+                let style = |job: &Job| (job.controls.clone(), job.accent, job.window);
+                if same
+                    && let (Some(live), Some(old)) = (&mut self.live, &self.job)
+                    && style(old) != style(&job)
+                {
+                    live.dress(&job);
+                }
                 if !same {
                     self.close(report);
                     self.keep_recording = false;
@@ -953,6 +1062,9 @@ impl Server {
             }
         );
         live.shared.timeline.set_paused(stop);
+        if let Some(overlay) = live.overlay.as_mut().filter(|_| stop) {
+            overlay.rest();
+        }
         if let Some(listener) = &live.listener {
             listener.wake();
         }
@@ -977,7 +1089,7 @@ impl Server {
             live.run_saves(job, report, now());
             return;
         }
-        match live.step(job, self.watch, report) {
+        match live.step(job, self.watch, !self.away, report) {
             Ok(Step::Continue) => {}
             Ok(Step::Hidden) => self.hidden = true,
             Ok(Step::Restart) => {
@@ -997,7 +1109,7 @@ impl Server {
 
     fn start(&mut self, report: &Reporter) {
         let Some(job) = &self.job else { return };
-        match Live::new(job) {
+        match Live::new(job, report) {
             Ok(mut live) => {
                 live.record_soon = std::mem::take(&mut self.keep_recording);
                 let i = &live.info;
@@ -1030,11 +1142,11 @@ impl Server {
         for writer in live.run_saves(job, report, i64::MAX) {
             let _ = writer.join();
         }
-        let recording = live.shared.recording().take();
-        let active = recording.is_some() || live.record_soon;
-        if let Some(recording) = recording {
+        let files = std::mem::take(&mut *live.shared.recording());
+        let active = !files.is_empty() || live.record_soon;
+        if !files.is_empty() {
             report(Report::Recording(false));
-            finish(recording.finish(), report);
+            finish(files.into_iter().map(Recording::finish), report);
         }
         active
     }
@@ -1056,6 +1168,8 @@ mod tests {
             lang: eklypse_core::i18n::Lang::Es,
             capture: Default::default(),
             audio: Audio::default(),
+            controls: Default::default(),
+            accent: Default::default(),
             folder: Default::default(),
             template: String::new(),
             cache: Default::default(),

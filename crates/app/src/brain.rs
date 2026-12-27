@@ -464,6 +464,8 @@ impl Brain {
             lang: Lang::current(),
             capture,
             audio,
+            controls: profile.controls.clone(),
+            accent: self.colors().accent,
             folder: clip::folder_for(&root, profile.storage.by_game, &session.game.name),
             template: profile.storage.template.clone(),
             cache: self.paths.cache.clone(),
@@ -585,7 +587,8 @@ impl Brain {
 
     fn saved(&mut self, clip: SavedClip) {
         let title = if clip.recording { T::AlertRecorded } else { T::AlertSaved };
-        let detail = T::AlertClipOf.with(&[&clip::duration(clip.seconds), &clip.game]);
+        let detail = if clip.copy.is_some() { T::AlertClipTwice } else { T::AlertClipOf };
+        let detail = detail.with(&[&clip::duration(clip.seconds), &clip.game]);
         self.alert(title.s().into(), detail, Tone::Saved);
         self.tell_window(Event::Saved(Box::new(clip)));
     }
@@ -782,6 +785,7 @@ impl Brain {
     }
 
     fn library_reply(&mut self, reply: LibraryReply) {
+        let accent = self.colors().accent;
         match reply {
             LibraryReply::Found(games) => self.set_library(games),
             // No es un juego: ni va en la lista ni hace falta recordarlo.
@@ -811,6 +815,11 @@ impl Brain {
                 }
                 self.set_library(games);
             }
+        }
+        // Las teclas del clip se encienden con el color de la carátula, que puede llegar
+        // con la captura ya en marcha.
+        if self.recorder_busy && self.profile().controls.any() && self.colors().accent != accent {
+            self.send_job();
         }
     }
 
@@ -1069,6 +1078,48 @@ mod tests {
         assert!(b.orders(hades((1920, 1080))).is_empty(), "este juego no se captura");
         assert_eq!(b.brain.phase(), Phase::Paused);
         assert!(matches!(b.orders(Input::Do(Action::Pause))[..], [Order::Start(_)]));
+    }
+
+    #[test]
+    fn los_controles_toman_el_color_de_la_caratula() {
+        let mut b = Bench::new("controles");
+        let red = CoverColors { accent: Rgb(200, 30, 40), ..CoverColors::TOTALITY };
+        let mut game = b.brain.library.games()[0].clone();
+        game.colors = Some(red);
+        let cover = |game: &Game| Input::Library(LibraryReply::Ready(Box::new(game.clone())));
+
+        b.send(hades((1920, 1080)));
+        b.send(live());
+        assert!(b.orders(cover(&game)).is_empty(), "sin controles da igual");
+
+        let mut profile = b.brain.profiles[0].clone();
+        profile.controls.show = true;
+        let orders = b.orders(Input::FromWindow(Request::PutProfile(Box::new(profile))));
+        let [Order::Start(job)] = &orders[..] else { panic!("{orders:?}") };
+        assert!(job.controls.any() && !job.controls.twice());
+        assert_eq!(job.accent, red.accent);
+
+        game.colors = Some(CoverColors::TOTALITY);
+        let orders = b.orders(cover(&game));
+        let [Order::Start(job)] = &orders[..] else { panic!("{orders:?}") };
+        assert_eq!(job.accent, CoverColors::TOTALITY.accent);
+        assert!(b.orders(cover(&game)).is_empty(), "el mismo color no molesta al grabador");
+    }
+
+    #[test]
+    fn dos_clips_un_solo_aviso() {
+        let mut b = Bench::new("dos-clips");
+        let clip = SavedClip {
+            path: "a.mp4".into(),
+            game: "Hades II".into(),
+            seconds: 30.0,
+            bytes: 1,
+            recording: false,
+            copy: Some("a (con controles).mp4".into()),
+        };
+        let effects = b.send(Input::FromRecorder(Report::Saved(Box::new(clip))));
+        let [Effect::Alert(alert)] = &effects[..] else { panic!("{effects:?}") };
+        assert!(alert.detail.contains("con y sin controles"), "{}", alert.detail);
     }
 
     #[test]

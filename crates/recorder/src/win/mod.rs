@@ -6,17 +6,23 @@ mod audio;
 mod call;
 mod encoder;
 mod gpu;
+mod hands;
+mod layer;
 mod outputs;
 mod scout;
 mod screen;
 mod session;
 mod stream;
+pub mod text;
 mod window;
 
 use std::sync::mpsc::Receiver;
 
+use eklypse_core::Rgb;
+use eklypse_core::controls::Scene;
+use eklypse_core::profile::Controls;
 use eklypse_core::protocol::{Order, Report};
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND};
 use windows::Win32::Media::MediaFoundation::{MF_VERSION, MFSTARTUP_LITE, MFShutdown, MFStartup};
 use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
@@ -26,7 +32,13 @@ use windows::Win32::UI::HiDpi::{
 
 pub use apps::{Program, Sound, programs};
 pub use encoder::encoders;
+pub use hands::Pads;
 pub use stream::{Device, Ear, microphones};
+
+/// El teclado, el ratón y el mando, como saldrían en un vídeo de ese tamaño.
+pub fn controls(style: &Controls, accent: Rgb, frame: (u32, u32)) -> Scene {
+    layer::scene(style, accent, frame, HWND::default())
+}
 
 /// COM y Media Foundation para el hilo actual.
 pub(crate) struct Runtime;

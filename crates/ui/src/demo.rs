@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use chrono::Local;
 use egui::{ColorImage, Context, Pos2, RawInput, ViewportCommand, pos2};
+use eklypse_core::controls::{Pressed, key, mouse};
 use eklypse_core::game::Origin;
 use eklypse_core::profile::{AppSound, Codec, ColorSource, Emblem};
 use eklypse_core::protocol::{
@@ -249,6 +250,7 @@ pub fn furnish(ctx: &Context, app: &mut App) {
             bytes: (seconds * 1_760_000.0) as u64,
             size: (1920, 1080),
             hevc: false,
+            controls: false,
             wave: wave(i, seconds),
         };
         let frame = paint(&WORLDS[world], 480, 270, i as f32 + 1.0);
@@ -263,6 +265,14 @@ pub fn furnish(ctx: &Context, app: &mut App) {
             app.editor = Some(Editor::staged(ctx, clip));
         }
         "games" => app.games.chosen = Some(game(1).id),
+        "controls" => {
+            app.settings.tab = Tab::Controls;
+            // Alguien que corre hacia delante mientras dispara y mira hacia un lado.
+            let mut now = Pressed { buttons: mouse::LEFT, motion: (24, -14), ..Pressed::default() };
+            now.keys.set(key::letter('W'), true);
+            now.keys.set(key::SHIFT, true);
+            app.preview.pose = Some(now);
+        }
         name => {
             if let Some(tab) = Tab::from_name(name) {
                 app.settings.tab = tab;
@@ -305,6 +315,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
     }
     let mut first = Profile::default();
     first.audio.apps = vec![AppSound::new("tertulia.exe", "Tertulia")];
+    first.controls.show = demo.page == "controls";
     match demo.look.as_deref() {
         Some("day") => first.look.base = Base::Day,
         Some("black") => first.look.base = Base::Black,
@@ -359,6 +370,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
                         seconds: 30.0,
                         bytes: 53_000_000,
                         recording: false,
+                        copy: None,
                     };
                     let _ = events.send(Event::Saved(Box::new(clip)));
                 }

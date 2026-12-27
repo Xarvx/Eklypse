@@ -102,6 +102,8 @@ texts! {
     AlertSaved = "Clip guardado", "Clip saved";
     AlertRecorded = "Grabación guardada", "Recording saved";
     AlertClipOf = "{} de {}", "{} of {}";
+    AlertClipTwice = "{} de {}, con y sin controles", "{} of {}, with and without controls";
+    ClipWithControls = "con controles", "with controls";
     AlertPaused = "Captura en pausa", "Capture paused";
     AlertResumed = "Captura reanudada", "Capture resumed";
     AlertRecording = "Grabando", "Recording";
@@ -127,6 +129,14 @@ texts! {
     ProblemSupport = "La captura aún no funciona en este sistema",
         "Capture doesn't work on this system yet";
     ProblemSupportHint = "De momento solo está lista en Windows", "For now it's only ready on Windows";
+    ProblemControls = "Los controles no se pueden dibujar", "The controls can't be drawn";
+    ProblemControlsHint =
+        "La tarjeta gráfica no sabe ponerlos encima del vídeo. Los clips salen sin ellos.",
+        "The graphics card can't place them over the video. Clips come out without them.";
+    ProblemTwin = "Solo se puede guardar un clip", "Only one clip can be saved";
+    ProblemTwinHint =
+        "La tarjeta gráfica no admite otro vídeo a la vez. Se guarda el que lleva los controles.",
+        "The graphics card won't take a second video. You get the one with the controls.";
     ProblemMic = "Windows no deja usar el micrófono", "Windows won't let us use the microphone";
     ProblemMicHint =
         "Permite el acceso a las aplicaciones de escritorio en Configuración, Privacidad, Micrófono",
@@ -138,7 +148,6 @@ texts! {
     Yes = "Sí", "Yes";
     No = "No", "No";
     Auto = "Automático", "Automatic";
-    Close = "Cerrar", "Close";
     Dismiss = "Entendido", "Got it";
     Advanced = "Para afinar", "Fine tuning";
     Images = "Imágenes", "Images";
@@ -294,6 +303,7 @@ texts! {
     // Ajustes.
     TabCapture = "Captura", "Capture";
     TabSound = "Sonido", "Sound";
+    TabControls = "Controles", "Controls";
     TabKeys = "Atajos", "Shortcuts";
     TabAlerts = "Avisos", "Alerts";
     TabLook = "Aspecto", "Look";
@@ -390,6 +400,29 @@ texts! {
         "On top of the mix, so you can lower or remove something when editing";
     SoundQuality = "Calidad del sonido", "Sound quality";
 
+    CtrlShow = "Enseñar los controles en los clips", "Show your controls in clips";
+    CtrlShowHint = "Se dibujan en el vídeo y se encienden según los usas. En tu pantalla no sale nada",
+        "They're drawn on the video and light up as you use them. Nothing shows on your screen";
+    CtrlBoth = "Guardar también el clip limpio", "Save the clean clip too";
+    CtrlBothHint = "Cada vez tendrás dos: uno con los controles y otro sin ellos. Gasta más mientras juegas",
+        "You get two each time: one with the controls and one without. Uses more while you play";
+    CtrlBoard = "Teclado", "Keyboard";
+    CtrlBoardHint = "Las letras son las de tu teclado", "The letters match your keyboard";
+    BoardSmall = "Básico", "Basic";
+    BoardHalf = "Medio", "Half";
+    BoardArrows = "Flechas", "Arrows";
+    CtrlMouse = "Ratón", "Mouse";
+    CtrlMouseHint = "Los botones, la rueda y hacia dónde lo mueves",
+        "Its buttons, the wheel and which way you move it";
+    CtrlPad = "Mando", "Controller";
+    CtrlPadHint = "Sale en lugar del teclado mientras juegues con él. Vale cualquiera compatible con Xbox",
+        "Takes the keyboard's place while you play with it. Any Xbox-compatible one works";
+    CtrlPadFound = "Conectado. Muévelo para verlo arriba", "Connected. Move it to see it above";
+    CtrlTyping = "También se verá lo que escribas dentro del juego, como en el chat. Fuera del vídeo no se guarda qué pulsas",
+        "Whatever you type inside the game will show too, such as chat. Your key presses aren't stored anywhere else";
+    CtrlDesktop = "Grabando el escritorio, solo se encienden cuando hay un juego delante",
+        "While recording the desktop, they only light up when a game is in front";
+
     KeySaveHint = "Funciona aunque el juego esté a pantalla completa",
         "Works even when the game is full screen";
     KeyRecord = "Empezar o terminar una grabación", "Start or stop a recording";
@@ -406,7 +439,7 @@ texts! {
     AlertOverlay = "Aviso sobre el juego", "Alert over the game";
     AlertOverlayHint = "Aparece unos segundos y nunca sale en los clips",
         "Shows for a few seconds and never appears in clips";
-    AlertCorner = "Esquina", "Corner";
+    Corner = "Esquina", "Corner";
     CornerTopLeft = "Arriba a la izquierda", "Top left";
     CornerTopRight = "Arriba a la derecha", "Top right";
     CornerBottomLeft = "Abajo a la izquierda", "Bottom left";
