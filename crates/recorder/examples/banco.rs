@@ -854,7 +854,8 @@ mod bench {
         let last = second.tones[n - 5..].iter().map(|t| t[1]).fold(0.0, f64::max);
         let louder = last / second.tones[start][1];
         println!("  la pausa le quita {} ms a la segunda voz", second.hole);
-        ensure!(second.hole < 100, "la segunda voz tarda {} ms en volver", second.hole);
+        // Lo normal es de 40 a 60; con el equipo cargado, el doble.
+        ensure!(second.hole < 200, "la segunda voz tarda {} ms en volver", second.hole);
         ensure!((1.8..2.2).contains(&louder), "la segunda voz sube {louder:.2} veces, no el doble");
         ensure!(
             first.tones.iter().all(|t| !on(t[1])) && second.tones.iter().all(|t| !on(t[0])),

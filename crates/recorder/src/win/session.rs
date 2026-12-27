@@ -27,7 +27,9 @@ use windows::Win32::System::Threading::{
     SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_ALL_ACCESS,
     WaitForSingleObject,
 };
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+};
 use windows::core::PCWSTR;
 
 use super::audio::Listener;
@@ -199,6 +201,38 @@ fn region(window: HWND) -> Option<Region> {
     }
 }
 
+/// Proceso de la ventana que está delante. `None` a mitad de un cambio, cuando no
+/// hay ninguna.
+fn front() -> Option<u32> {
+    let mut pid = 0;
+    // SAFETY: consultas que admiten ventanas ya cerradas.
+    let thread = unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut pid)) };
+    (thread != 0).then_some(pid)
+}
+
+/// Lo último que se ha visto delante.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Front {
+    /// El juego, todavía ni una vez: no se puede decir que algo se haya puesto
+    /// delante. Es el caso de la ventana oculta del banco de pruebas.
+    #[default]
+    Unknown,
+    Game,
+    Other,
+}
+
+impl Front {
+    /// Sin ninguna ventana delante, como a mitad de un cambio o con el equipo
+    /// bloqueado, sigue valiendo lo de antes.
+    fn saw(&mut self, front: Option<u32>, game: u32) {
+        *self = match front {
+            Some(pid) if pid == game => Self::Game,
+            Some(_) if *self != Self::Unknown => Self::Other,
+            _ => *self,
+        };
+    }
+}
+
 /// Espera precisa sin subir la frecuencia del reloj de todo el sistema, que es
 /// lo que hace `timeBeginPeriod` y gasta batería en todos los programas.
 pub struct Sleeper(Option<Owned>);
@@ -238,6 +272,9 @@ impl Sleeper {
 
 /// Cada cuánto se atiende al codificador si tiene imágenes en cola.
 const SERVE: i64 = SECOND * 3 / 1000;
+/// Lo que tarda Windows, con sus animaciones, en retirar la ventana de la que se
+/// vuelve.
+const RETURN: i64 = SECOND / 3;
 /// Cada cuánto se anotan en el registro las imágenes perdidas.
 const COUNT: i64 = 60 * SECOND;
 
@@ -256,6 +293,7 @@ struct Live {
     region: Region,
     /// Se quiere ver el cursor en los clips.
     cursor: bool,
+    front: Front,
     /// Cambio de tamaño visto una vez, a la espera de confirmarse.
     resized: bool,
     crop: RECT,
@@ -281,7 +319,7 @@ enum Step {
     Continue,
     /// El tamaño o el monitor han cambiado: hay que empezar de nuevo.
     Restart,
-    /// La ventana está minimizada o cerrada.
+    /// La ventana está minimizada, cerrada o detrás de otra que saldría en el clip.
     Hidden,
 }
 
@@ -291,6 +329,9 @@ fn window_of(job: &Job) -> HWND {
 
 impl Live {
     fn new(job: &Job) -> Result<Self> {
+        // Lo primero: arrancar lleva su tiempo, y podría ponerse algo delante.
+        let mut seen = Front::default();
+        seen.saw(front(), job.pid);
         let window = window_of(job);
         let region = region(window).context("la ventana no está visible")?;
         let gpu = Gpu::for_monitor(region.monitor)?;
@@ -370,6 +411,7 @@ impl Live {
             sleeper: Sleeper::new(),
             region,
             cursor: capture.cursor,
+            front: seen,
             resized: false,
             crop,
             info,
@@ -389,6 +431,13 @@ impl Live {
     fn step(&mut self, job: &Job, watch: bool, report: &Reporter) -> Result<Step> {
         self.rest()?;
         let grabbed = self.grab()?;
+        // Después de coger la imagen, no antes. El aviso del proceso central tarda un
+        // par de ellas en llegar.
+        if self.covered(job) {
+            drop(grabbed);
+            self.release();
+            return Ok(Step::Hidden);
+        }
         let real = now();
         let timeline = &self.shared.timeline;
         let sight = match &grabbed {
@@ -411,11 +460,7 @@ impl Live {
             self.draw(texture, time)?;
         }
         drop(grabbed);
-        match &mut self.source {
-            Source::Screen(Some(s)) => s.release(),
-            Source::Window(w) => w.release(),
-            Source::Screen(None) => {}
-        }
+        self.release();
         if !self.announced && self.encoder.params.complete(job.capture.codec) {
             self.announced = true;
             report(Report::Live(self.info.clone()));
@@ -481,6 +526,15 @@ impl Live {
                 *slot = None;
                 Ok(Grab::Same)
             }
+        }
+    }
+
+    /// Devuelve la imagen a Windows, que la necesita para dar la siguiente.
+    fn release(&mut self) {
+        match &mut self.source {
+            Source::Screen(Some(s)) => s.release(),
+            Source::Window(w) => w.release(),
+            Source::Screen(None) => {}
         }
     }
 
@@ -578,6 +632,22 @@ impl Live {
             params: self.encoder.params.clone(),
             audio: self.layout.describe(&job.audio),
         }
+    }
+
+    /// Se captura lo que se ve en la pantalla, sea del juego o no.
+    fn sees_all(&self) -> bool {
+        matches!(self.source, Source::Screen(_))
+    }
+
+    /// En el sitio del juego hay otra cosa, y saldría en el clip.
+    fn covered(&mut self, job: &Job) -> bool {
+        if !self.sees_all() {
+            return false;
+        }
+        let front = front();
+        self.front.saw(front, job.pid);
+        // Al cerrarse el juego pasa un instante sin ninguna ventana delante.
+        self.front == Front::Other || front.is_none() && region(window_of(job)).is_none()
     }
 
     /// Pasa a otra ventana del mismo juego sin perder lo grabado. Dice si se ha
@@ -708,11 +778,13 @@ struct Server {
     live: Option<Live>,
     /// El juego no está delante, según el proceso central.
     away: bool,
-    /// La ventana está minimizada o cerrada, según se ve desde aquí. El proceso
-    /// central no siempre lo sabe, así que tampoco puede avisar de la vuelta.
+    /// La ventana no se ve, según se mira desde aquí. El proceso central no siempre
+    /// lo sabe, así que tampoco puede avisar de la vuelta.
     hidden: bool,
     /// Lo ha pedido el usuario.
     paused: bool,
+    /// Desde cuándo se podría reanudar.
+    back: Option<i64>,
     watch: bool,
     /// Próximo intento de arrancar y cuántos van.
     retry: i64,
@@ -760,13 +832,15 @@ impl Server {
         self.away || self.hidden || self.paused
     }
 
+    /// Se está capturando ahora mismo.
     fn running(&self) -> bool {
-        self.live.is_some() && !self.stopped()
+        self.live.as_ref().is_some_and(|live| !live.shared.timeline.is_paused())
     }
 
     fn idle_wait(&self) -> u64 {
         match (&self.live, &self.job) {
             (Some(live), _) if !live.saves.is_empty() => 50,
+            _ if self.back.is_some() => 20,
             // El juego está delante, pero su ventana aún no.
             (_, Some(_)) if !self.away && !self.paused => 100,
             _ => 1000,
@@ -798,7 +872,9 @@ impl Server {
             }
             Order::Foreground(front) => {
                 self.away = !front;
-                self.look();
+                if self.hidden {
+                    self.look();
+                }
             }
             Order::Paused(paused) => self.paused = paused,
             Order::Save => match &mut self.live {
@@ -827,30 +903,35 @@ impl Server {
         }
     }
 
-    /// Si la ventana había desaparecido, mira si ya ha vuelto.
+    /// Mira si se ve el juego. Capturando no hace falta: se mira en cada imagen.
     fn look(&mut self) {
-        if self.hidden
-            && let Some(job) = &self.job
-        {
-            self.hidden = region(window_of(job)).is_none();
-        }
+        let Some(job) = &self.job else { return };
+        let covered = self.live.as_mut().is_some_and(|live| live.covered(job));
+        self.hidden = covered || region(window_of(job)).is_none();
     }
 
     /// Para o reanuda la captura según lo que se sepa en este momento.
     fn settle(&mut self) {
-        let stop = self.stopped();
+        let mut stop = self.stopped();
         let Some(live) = &mut self.live else { return };
-        if live.shared.timeline.is_paused() == stop {
+        let paused = live.shared.timeline.is_paused();
+        if paused && !stop && live.sees_all() {
+            // La ventana de la que se vuelve aún se ve un instante.
+            stop = now() - *self.back.get_or_insert_with(now) < RETURN;
+        } else {
+            self.back = None;
+        }
+        if paused == stop {
             return;
         }
+        self.back = None;
         // Sin esto en el registro, no habría forma de saber por qué falta algo.
         log::info!(
             "{}",
             match () {
                 () if !stop => "sigue la captura",
                 () if self.paused => "en pausa a petición del usuario",
-                () if self.away => "en pausa: el juego no está delante",
-                () => "en pausa: la ventana no se ve",
+                () => "en pausa: el juego no está delante",
             }
         );
         live.shared.timeline.set_paused(stop);
@@ -861,7 +942,8 @@ impl Server {
     }
 
     fn step(&mut self, report: &Reporter) {
-        if self.hidden {
+        // Mientras se espera para reanudar, podría volver a ponerse algo delante.
+        if self.hidden || self.back.is_some() {
             self.look();
         }
         let stopped = self.stopped();
@@ -976,6 +1058,21 @@ mod tests {
         let mut back = Server { hidden: true, ..server(0) };
         back.look();
         assert!(!back.stopped());
+    }
+
+    #[test]
+    fn solo_estorba_lo_que_se_pone_delante_del_juego() {
+        let mut front = Front::default();
+        let mut look = |pid| {
+            front.saw(pid, 70);
+            front
+        };
+        assert_eq!(look(Some(7)), Front::Unknown, "aún no se ha visto el juego delante");
+        assert_eq!(look(Some(70)), Front::Game);
+        assert_eq!(look(None), Front::Game, "a mitad de un cambio no hay nada delante");
+        assert_eq!(look(Some(7)), Front::Other);
+        assert_eq!(look(None), Front::Other, "que no haya nada delante no es haber vuelto");
+        assert_eq!(look(Some(70)), Front::Game);
     }
 
     #[test]

@@ -39,7 +39,7 @@ No se inyecta código ni se lee memoria ajena.
 
 ## Captura
 
-1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas.
+1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas. Lo comprueba el propio grabador en cada imagen, porque un aviso llegaría tarde, y al volver espera un tercio de segundo a que Windows acabe de retirar la otra.
 2. **Color.** El procesador de vídeo de D3D11 escala y pasa a NV12 dentro de la GPU.
 3. **Compresión.** El codificador por hardware de Media Foundation, en la GPU a la que está conectada la pantalla. En un portátil híbrido trabaja la integrada y la del juego queda libre.
 4. **Sonido.** WASAPI. El juego, el micrófono y cada programa elegido se escuchan por separado, se colocan en el instante en que sonaron y se mezclan por tandas de 80 ms. Lo que se oye puede cambiar a mitad de partida sin perder lo grabado.
