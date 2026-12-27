@@ -1,7 +1,7 @@
 //! El bucle de captura.
 //!
 //! Un solo hilo captura, convierte, alimenta al codificador y recoge lo que
-//! sale. Despierta una vez por fotograma del clip, aunque el juego vaya a 240.
+//! sale. Cuándo despierta y qué hace con cada imagen lo decide [`Cadence`].
 
 use std::io;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -11,9 +11,10 @@ use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 use anyhow::{Context as _, Result};
-use eklypse_core::profile::{Method, Timing};
+use eklypse_core::profile::{Audio, Method, Timing};
 use eklypse_core::protocol::{BufferStatus, Job, Order, Problem, Report, VideoInfo};
 use windows::Win32::Foundation::{HWND, POINT, RECT, WAIT_OBJECT_0};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
 };
@@ -21,7 +22,6 @@ use windows::Win32::Graphics::Gdi::{
     ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
     MonitorFromWindow,
 };
-use windows::Win32::Media::MediaFoundation::IMFSample;
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread,
     SetThreadPriority, SetWaitableTimer, THREAD_PRIORITY_ABOVE_NORMAL, TIMER_ALL_ACCESS,
@@ -30,13 +30,14 @@ use windows::Win32::System::Threading::{
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, IsIconic, IsWindow};
 use windows::core::PCWSTR;
 
-use super::audio::{Listener, layout};
+use super::audio::Listener;
 use super::encoder::{Encoder, Settings};
 use super::gpu::{Converter, Gpu};
 use super::screen::{Grab, Screen};
 use super::window::{Window, borderless};
 use super::{Owned, now};
-use crate::cadence::Cadence;
+use crate::cadence::{Cadence, Sight};
+use crate::mix::Layout;
 use crate::ring::{Ring, Spool};
 use crate::save::{self, Format, Recording};
 use crate::{SECOND, nal};
@@ -72,6 +73,11 @@ impl Timeline {
             .then(|| real - self.offset.load(Ordering::Acquire))
     }
 
+    /// Instante real de una posición.
+    fn real(&self, time: i64) -> i64 {
+        time + self.offset.load(Ordering::Acquire)
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused.load(Ordering::Acquire) != 0
     }
@@ -101,6 +107,8 @@ pub struct Shared {
     ring: Mutex<Ring>,
     recording: Mutex<Option<Recording>>,
     disk_failed: AtomicBool,
+    /// Windows no deja abrir el micrófono.
+    pub mic_denied: AtomicBool,
 }
 
 impl Shared {
@@ -228,14 +236,19 @@ impl Sleeper {
     }
 }
 
+/// Cada cuánto se atiende al codificador si tiene imágenes en cola.
+const SERVE: i64 = SECOND * 3 / 1000;
+/// Cada cuánto se anotan en el registro las imágenes perdidas.
+const COUNT: i64 = 60 * SECOND;
+
 /// Una captura en marcha con un tamaño de imagen fijo.
 struct Live {
     // El orden importa: primero se para el audio y al final se suelta la GPU.
     listener: Option<Listener>,
+    layout: Layout,
     source: Source,
     converter: Converter,
     encoder: Encoder,
-    last: Option<IMFSample>,
     shared: Arc<Shared>,
     gpu: Gpu,
     cadence: Cadence,
@@ -246,11 +259,15 @@ struct Live {
     crop: RECT,
     info: VideoInfo,
     announced: bool,
+    /// Cuándo volver a mirar la pantalla.
     due: i64,
-    /// Última marca aceptada: el tiempo nunca va hacia atrás.
-    clock: i64,
     next_check: i64,
     next_status: i64,
+    /// Próximo recuento de imágenes perdidas y las que ya se han contado.
+    next_count: i64,
+    counted: u64,
+    /// Imágenes que ha dibujado el juego.
+    shown: u64,
     /// Clips pedidos: cuándo escribirlos y hasta qué instante llegan.
     saves: Vec<(i64, i64)>,
     /// Hay una grabación pedida que empezará en cuanto se pueda.
@@ -334,15 +351,17 @@ impl Live {
             ring: Mutex::new(Ring::new(i64::from(capture.seconds) * SECOND, spool)),
             recording: Mutex::new(None),
             disk_failed: AtomicBool::new(false),
+            mic_denied: AtomicBool::new(false),
         });
-        let listener = Listener::start(&job.audio, job.pid, shared.clone());
+        let layout = Layout::new(&job.audio);
+        let listener = Listener::start(&job.audio, &layout, job.pid, shared.clone());
         let start = now();
         Ok(Self {
             listener,
+            layout,
             source,
             converter,
             encoder,
-            last: None,
             shared,
             gpu,
             cadence: Cadence::new(capture.fps, capture.timing == Timing::Constant),
@@ -353,9 +372,11 @@ impl Live {
             info,
             announced: false,
             due: start,
-            clock: 0,
             next_check: start,
             next_status: start,
+            next_count: start + COUNT,
+            counted: 0,
+            shown: 0,
             saves: Vec::new(),
             record_soon: false,
             lost_until: 0,
@@ -363,52 +384,35 @@ impl Live {
     }
 
     fn step(&mut self, job: &Job, watch: bool, report: &Reporter) -> Result<Step> {
-        self.sleeper.until(self.due);
-        let period = self.cadence.period();
-        let grabbed = self.grab(period)?;
+        self.rest()?;
+        let grabbed = self.grab()?;
         let real = now();
-        match grabbed {
-            Grab::Frame(texture, shown) => {
-                let time = self.shared.timeline.at(shown).unwrap_or(self.clock);
-                let time = time.max(self.clock);
-                self.clock = time;
-                if let Some(slot) = self.cadence.place(time) {
-                    if let Some(last) = &self.last {
-                        for n in 0..slot.repeats {
-                            self.encoder.feed(last, self.cadence.repeat_time(slot, n))?;
-                        }
-                    }
-                    if let Some((sample, target, slice)) = self.encoder.blank() {
-                        let cursor = match &self.source {
-                            Source::Screen(Some(s)) => s.cursor.as_ref().zip(s.cursor_at),
-                            _ => None,
-                        };
-                        self.converter.convert(&texture, self.crop, cursor, &target, slice)?;
-                        self.encoder.feed(&sample, slot.time)?;
-                        self.last = Some(sample);
-                    } else {
-                        self.encoder.dropped += 1;
-                    }
-                }
+        let timeline = &self.shared.timeline;
+        let sight = match &grabbed {
+            // Lo que ya estaba en pantalla al reanudar cuenta desde ese momento.
+            Grab::Frame(_, shown, count) => {
+                self.shown += u64::from(*count);
+                Sight::Image(timeline.at(*shown).unwrap_or_else(|| timeline.current()))
             }
-            Grab::Same => {
-                let time = self.shared.timeline.current();
-                if let Some(time) = self.cadence.idle(time)
-                    && let Some(last) = &self.last
-                {
-                    self.encoder.feed(last, time)?;
-                }
-            }
+            Grab::Pointer(_) => Sight::Pointer,
+            Grab::Same => Sight::Nothing,
+        };
+        let turn = self.cadence.turn(sight, timeline.current());
+        self.due = timeline.real(turn.wake);
+        for slot in turn.repeats {
+            self.encoder.repeat(self.cadence.time_of(slot))?;
         }
+        if let (Some(time), Grab::Frame(texture, ..) | Grab::Pointer(texture)) =
+            (turn.draw, &grabbed)
+        {
+            self.draw(texture, time)?;
+        }
+        drop(grabbed);
         match &mut self.source {
             Source::Screen(Some(s)) => s.release(),
             Source::Window(w) => w.release(),
             Source::Screen(None) => {}
         }
-        // Se despierta algo antes de que toque: el resto lo espera la GPU, y
-        // así la captura se engancha al ritmo del juego.
-        self.due = (self.due + period).max(real + period * 6 / 10);
-        self.collect()?;
         if !self.announced && self.encoder.params.complete(job.capture.codec) {
             self.announced = true;
             report(Report::Live(self.info.clone()));
@@ -420,7 +424,28 @@ impl Live {
         self.housekeeping(job, watch, report, real)
     }
 
-    fn grab(&mut self, period: i64) -> Result<Grab> {
+    /// Duerme hasta que pueda haber otra imagen. Si al codificador le quedan en
+    /// cola, se le van dando por el camino: algunos solo admiten una cada vez.
+    fn rest(&mut self) -> Result<()> {
+        while self.encoder.behind() && now() + SERVE < self.due {
+            self.sleeper.until(now() + SERVE);
+            self.collect()?;
+        }
+        self.sleeper.until(self.due);
+        self.collect()
+    }
+
+    fn draw(&mut self, texture: &ID3D11Texture2D, time: i64) -> Result<()> {
+        let Some((sample, target, slice)) = self.encoder.blank() else { return Ok(()) };
+        let cursor = match &self.source {
+            Source::Screen(Some(s)) => s.cursor.as_ref().zip(s.cursor_at),
+            _ => None,
+        };
+        self.converter.convert(texture, self.crop, cursor, &target, slice)?;
+        self.encoder.feed(sample, time)
+    }
+
+    fn grab(&mut self) -> Result<Grab> {
         let slot = match &mut self.source {
             Source::Window(window) => return Ok(window.next()?),
             Source::Screen(slot) => slot,
@@ -435,8 +460,7 @@ impl Live {
             }
             return Ok(Grab::Same);
         };
-        let wait = (period / 10_000 + 1) as u32;
-        match screen.next(&self.gpu, wait) {
+        match screen.next(&self.gpu) {
             Ok(grab) => Ok(grab),
             Err(e) if [DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET].contains(&e.code()) => {
                 Err(e.into())
@@ -476,6 +500,18 @@ impl Live {
         }
         if self.shared.disk_failed.swap(false, Ordering::Relaxed) {
             report(Report::Trouble(Problem::DiskFull));
+        }
+        if self.shared.mic_denied.swap(false, Ordering::Relaxed) {
+            report(Report::Trouble(Problem::MicDenied));
+        }
+        if real >= self.next_count {
+            // Sin esto, un clip a tirones no tendría explicación.
+            self.next_count = real + COUNT;
+            let lost = self.encoder.tally.dropped - self.counted;
+            self.counted += lost;
+            if lost > 0 {
+                log::warn!("{lost} imágenes perdidas en un minuto: el codificador no da abasto");
+            }
         }
         let failed = self.shared.recording().as_ref().is_some_and(Recording::failed);
         if failed {
@@ -518,7 +554,7 @@ impl Live {
             seconds: ring.seconds(),
             bytes: ring.bytes(),
             levels: ring.per_second(),
-            dropped: self.encoder.dropped,
+            dropped: self.encoder.tally.dropped as u32,
             recording: recording
                 .map(|s| (self.shared.timeline.current() - s) as f32 / SECOND as f32),
         }
@@ -531,8 +567,17 @@ impl Live {
             fps: self.info.fps,
             codec: self.info.codec,
             params: self.encoder.params.clone(),
-            audio: layout(&job.audio),
+            audio: self.layout.describe(&job.audio),
         }
+    }
+
+    /// Cambia lo que se oye sin perder lo grabado. Dice si se ha podido.
+    fn hear(&self, audio: &Audio) -> bool {
+        let fits = self.layout.fits(audio);
+        if fits && let Some(listener) = &self.listener {
+            listener.tune(audio);
+        }
+        fits
     }
 
     fn request_save(&mut self) {
@@ -597,6 +642,14 @@ impl Drop for Live {
     fn drop(&mut self) {
         // Antes que nada, el hilo de audio: usa el búfer y la línea de tiempo.
         self.listener = None;
+        let t = self.encoder.tally;
+        log::info!(
+            "fin de la captura: {} imágenes de {} que dibujó el juego, {} repetidas y {} perdidas",
+            t.fresh,
+            self.shown,
+            t.repeated,
+            t.dropped
+        );
     }
 }
 
@@ -685,10 +738,14 @@ impl Server {
     fn handle(&mut self, order: Order, report: &Reporter) {
         match order {
             Order::Start(job) => {
-                // Mismo juego y ajustes, otra ventana: se conserva lo grabado
-                // siempre que el tamaño no cambie; de eso se ocupa `step`.
+                job.lang.set();
+                // Con otra ventana del mismo juego se conserva lo grabado siempre
+                // que el tamaño no cambie; de eso se ocupa `step`.
                 let same = self.job.as_ref().is_some_and(|old| {
-                    old.pid == job.pid && old.capture == job.capture && old.audio == job.audio
+                    old.pid == job.pid
+                        && old.capture == job.capture
+                        && (old.audio == job.audio
+                            || self.live.as_ref().is_none_or(|live| live.hear(&job.audio)))
                 });
                 if !same {
                     self.close(report);

@@ -116,24 +116,40 @@ pub struct Encoded<'a> {
     pub data: &'a [u8],
 }
 
+/// Qué ha sido de las imágenes.
+#[derive(Clone, Copy, Default)]
+pub struct Tally {
+    pub fresh: u64,
+    pub repeated: u64,
+    /// Nuevas que no se han podido codificar a tiempo.
+    pub dropped: u64,
+}
+
 pub struct Encoder {
     pub name: String,
     pub params: Params,
-    pub dropped: u32,
+    pub tally: Tally,
     codec: Codec,
     transform: IMFTransform,
     events: IMFMediaEventGenerator,
     api: Option<ICodecAPI>,
     pool: IMFVideoSampleAllocatorEx,
+    spare: IMFVideoSampleAllocatorCallback,
+    /// Texturas que ha llegado a crear el repartidor.
+    made: u32,
     period: i64,
     /// Peticiones de imagen que el codificador tiene pendientes.
     credits: u32,
     queue: VecDeque<IMFSample>,
+    /// La última imagen, por si hay que repetirla.
+    last: Option<IMFSample>,
     _manager: IMFDXGIDeviceManager,
 }
 
-/// Imágenes que pueden estar a la vez dentro del codificador o en cola.
+/// Texturas con las que se empieza y las que puede llegar a haber.
+const START: u32 = 3;
 const POOL: u32 = 10;
+/// Imágenes que pueden esperar turno.
 const QUEUE: usize = 4;
 
 impl Encoder {
@@ -217,9 +233,9 @@ impl Encoder {
             options.SetUINT32(&MF_SA_D3D11_USAGE, D3D11_USAGE_DEFAULT.0 as u32)?;
             // Si las texturas se pueden compartir, el codificador no hace copias.
             options.SetUINT32(&MF_SA_D3D11_SHARED_WITHOUT_MUTEX, 1)?;
-            if pool.InitializeSampleAllocatorEx(3, POOL, &options, &input).is_err() {
+            if pool.InitializeSampleAllocatorEx(START, POOL, &options, &input).is_err() {
                 options.DeleteItem(&MF_SA_D3D11_SHARED_WITHOUT_MUTEX)?;
-                pool.InitializeSampleAllocatorEx(3, POOL, &options, &input)?;
+                pool.InitializeSampleAllocatorEx(START, POOL, &options, &input)?;
             }
 
             let events: IMFMediaEventGenerator = transform.cast()?;
@@ -229,15 +245,18 @@ impl Encoder {
             let mut encoder = Self {
                 name,
                 params: Params::default(),
-                dropped: 0,
+                tally: Tally::default(),
                 codec: s.codec,
                 transform,
                 events,
                 api,
+                spare: pool.cast()?,
                 pool,
+                made: START,
                 period: crate::SECOND / i64::from(s.fps.max(1)),
                 credits: 0,
                 queue: VecDeque::new(),
+                last: None,
                 _manager: manager,
             };
             encoder.read_header();
@@ -259,10 +278,18 @@ impl Encoder {
     }
 
     /// Textura libre donde dibujar la siguiente imagen. `None` si el
-    /// codificador va retrasado: se salta ese fotograma.
+    /// codificador no da abasto: esa imagen se pierde.
     pub fn blank(&mut self) -> Option<(IMFSample, ID3D11Texture2D, u32)> {
         // SAFETY: las muestras del repartidor siempre envuelven una textura.
         unsafe {
+            // Pedir una cuando no quedan detiene este hilo hasta un segundo. Y es
+            // este hilo el que atiende al codificador, que es quien las devuelve.
+            let empty = self.spare.GetFreeSampleCount().is_ok_and(|free| free == 0);
+            if self.queue.len() >= QUEUE || (empty && self.made >= POOL) {
+                self.tally.dropped += 1;
+                return None;
+            }
+            self.made += u32::from(empty);
             let sample = self.pool.AllocateSample().ok()?;
             let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).ok()?.cast().ok()?;
             let mut raw = std::ptr::null_mut();
@@ -272,25 +299,44 @@ impl Encoder {
         }
     }
 
-    /// Entrega una imagen. Para repetirla basta volver a pasar la misma.
-    pub fn feed(&mut self, sample: &IMFSample, time: i64) -> Result<()> {
+    /// Entrega una imagen nueva.
+    pub fn feed(&mut self, sample: IMFSample, time: i64) -> Result<()> {
+        self.tally.fresh += 1;
+        self.push(&sample, time)?;
+        self.last = Some(sample);
+        self.submit()
+    }
+
+    /// Vuelve a entregar la última. Si el codificador va justo no merece la pena:
+    /// al guardar, la anterior dura lo que haga falta.
+    pub fn repeat(&mut self, time: i64) -> Result<()> {
+        if self.queue.len() < QUEUE / 2
+            && let Some(last) = self.last.clone()
+        {
+            self.tally.repeated += 1;
+            self.push(&last, time)?;
+        }
+        self.submit()
+    }
+
+    /// Quedan imágenes esperando a que el codificador las pida.
+    pub fn behind(&self) -> bool {
+        !self.queue.is_empty()
+    }
+
+    fn push(&mut self, sample: &IMFSample, time: i64) -> Result<()> {
         // SAFETY: se comparte el búfer de la imagen, que nadie vuelve a tocar
         // hasta que el repartidor la recupera.
-        let copy = unsafe {
+        unsafe {
             let copy = MFCreateSample()?;
             copy.AddBuffer(&sample.GetBufferByIndex(0)?)?;
             copy.SetSampleTime(time)?;
             copy.SetSampleDuration(self.period)?;
             // Mantiene viva la muestra original mientras se codifica.
             copy.SetUnknown(&HOLD, sample)?;
-            copy
-        };
-        if self.queue.len() >= QUEUE {
-            self.dropped += 1;
-            return Ok(());
+            self.queue.push_back(copy);
         }
-        self.queue.push_back(copy);
-        self.submit()
+        Ok(())
     }
 
     fn submit(&mut self) -> Result<()> {

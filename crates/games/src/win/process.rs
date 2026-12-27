@@ -77,8 +77,19 @@ fn executable(pid: u32) -> Option<PathBuf> {
     }
 }
 
+/// Nombre con el que se conoce un programa: el del producto o, en los de Windows,
+/// que lo tienen todos igual, su descripción.
+pub fn known_as(exe: &Path) -> Option<String> {
+    let product = product(exe).filter(|name| !name.contains("Windows"));
+    product.or_else(|| resource(exe, "FileDescription"))
+}
+
 /// Nombre del producto en los recursos del ejecutable.
 fn product(exe: &Path) -> Option<String> {
+    resource(exe, "ProductName")
+}
+
+fn resource(exe: &Path, key: &str) -> Option<String> {
     let path = wide(exe);
     // SAFETY: el bloque vive hasta que se han copiado los textos.
     unsafe {
@@ -97,7 +108,7 @@ fn product(exe: &Path) -> Option<String> {
         } else {
             (0x0409, 0x04B0)
         };
-        let query = wide(format!(r"\StringFileInfo\{language:04x}{page:04x}\ProductName"));
+        let query = wide(format!(r"\StringFileInfo\{language:04x}{page:04x}\{key}"));
         let found =
             VerQueryValueW(block.as_ptr().cast(), PCWSTR(query.as_ptr()), &mut data, &mut len);
         if !found.as_bool() || len == 0 {
@@ -119,8 +130,11 @@ mod tests {
         let exe = executable(std::process::id()).unwrap();
         assert_eq!(exe.extension().unwrap(), "exe");
         let windows = std::env::var("SystemRoot").unwrap();
-        let name = product(&Path::new(&windows).join(r"System32\notepad.exe")).unwrap();
+        let notepad = Path::new(&windows).join(r"System32\notepad.exe");
+        let name = product(&notepad).unwrap();
         assert!(name.contains("Windows"), "{name}");
+        // El nombre visible sí lo distingue de los demás.
+        assert!(!known_as(&notepad).unwrap().contains("Windows"));
         assert_eq!(product(Path::new("no-existe.exe")), None);
     }
 }

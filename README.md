@@ -14,7 +14,7 @@ Eklypse reconoce el juego que abres y va guardando en memoria los últimos segun
 - **Detecta los juegos solo.** Lee lo instalado con Steam, Epic, GOG, Xbox y otras tiendas, y reconoce los demás por su motor. También puedes añadirlos a mano.
 - **Se viste con cada juego.** Saca los colores de la carátula y tiñe la ventana con ellos. Si prefieres los tuyos, hay ocho parejas de colores fijos y puedes elegir cualquier otro.
 - **Clips y grabaciones largas.** De 5 segundos a 10 minutos hacia atrás, o grabación sin límite con **Alt+F7**.
-- **Voz aparte.** El sonido del juego se graba sin lo demás que suene en el equipo, y el micrófono puede ir en su propia pista.
+- **Tú eliges qué se oye.** El juego, tu voz y los programas que quieras, como el de las llamadas o el de la música, cada uno con su volumen. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
 - **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo.
 - **Perfiles locales.** Cada uno guarda su calidad, atajos, aspecto y carpeta, y tiene un emblema que dibujas tú. Un juego puede activar el suyo al abrirse.
 - **Animaciones a tu gusto.** Se apagan por familias, se aceleran o siguen lo que diga Windows.
@@ -24,20 +24,22 @@ Eklypse reconoce el juego que abres y va guardando en memoria los últimos segun
 | --- | --- |
 | ![Clips](docs/capturas/clips.png) | ![Editor](docs/capturas/editor.png) |
 | ![Juegos](docs/capturas/juegos.png) | ![Perfiles](docs/capturas/perfiles.png) |
+| ![Ajustes de sonido](docs/capturas/sonido.png) | ![Ajustes de aspecto](docs/capturas/ajustes.png) |
 
 Los juegos de las imágenes no existen: son del modo de demostración (`eklypse --demo`).
 
 ## Cuánto consume
 
-Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando 1080p a 60 con clips de 30 segundos. El porcentaje es sobre todo el procesador.
+Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando un juego de verdad a 1080p y 60 con clips de 30 segundos. El porcentaje es sobre todo el procesador.
 
 | | Memoria | Procesador |
 | --- | --- | --- |
 | Esperando un juego | 6 MB | 0,0 % |
-| Capturando | 6 + 114 MB | 2,1 % |
+| Capturando el juego, tu voz y otro programa | 6 + 177 MB | de 1 a 2 % |
+| Con el juego en segundo plano | igual | 0,0 % |
 | Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
 
-Son cifras de un solo equipo con una ventana de prueba, no de un juego real. En los 114 MB van los 30 segundos de vídeo y lo que pide el controlador de la gráfica; con imágenes más movidas el vídeo ocupa más, unos 55 MB en calidad media. El ejecutable pesa 9 MB y no necesita instalar nada más.
+Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. El ejecutable pesa 9 MB y no necesita instalar nada más.
 
 ## Cómo lo consigue
 
@@ -69,6 +71,8 @@ cargo build --profile dist
 ## Límites conocidos
 
 - En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas.
+- Elegir programas sueltos necesita la versión 2004 de Windows 10 o una posterior. En las anteriores se graba todo lo que suene.
+- Con auriculares Bluetooth, Windows baja la calidad de lo que oyes mientras se usa su micrófono. Puedes elegir otro o apagar tu voz.
 - Hace falta un codificador de vídeo por hardware. Lo tienen casi todas las gráficas de la última década.
 - Para ver clips HEVC dentro de Eklypse, Windows necesita su extensión de vídeo HEVC.
 - Linux está previsto, pero aún no captura.

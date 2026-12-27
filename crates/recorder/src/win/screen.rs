@@ -13,10 +13,13 @@ use windows::core::Interface;
 use super::from_ticks;
 use super::gpu::{CursorImage, Gpu};
 
-/// Resultado de pedir un fotograma.
+/// Resultado de mirar la pantalla.
 pub enum Grab {
-    /// Imagen nueva y momento en que se mostró.
-    Frame(ID3D11Texture2D, i64),
+    /// Imagen nueva, momento en que se mostró y cuántas ha habido desde la última
+    /// vez que se miró, contándola a ella.
+    Frame(ID3D11Texture2D, i64, u32),
+    /// La imagen de antes con el puntero en otro sitio.
+    Pointer(ID3D11Texture2D),
     /// La pantalla no ha cambiado.
     Same,
 }
@@ -53,14 +56,17 @@ impl Screen {
         })
     }
 
-    /// Espera como mucho `wait` milisegundos. Hay que llamar a [`Self::release`]
-    /// en cuanto se haya usado la imagen.
-    pub fn next(&mut self, gpu: &Gpu, wait: u32) -> windows::core::Result<Grab> {
+    /// Mira si hay algo nuevo. Hay que llamar a [`Self::release`] en cuanto se
+    /// haya usado la imagen.
+    pub fn next(&mut self, gpu: &Gpu) -> windows::core::Result<Grab> {
         self.release();
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let mut resource = None;
+        // Sin plazo a propósito: mientras espera, Windows retiene el cerrojo del
+        // dispositivo y el codificador, que trabaja desde sus propios hilos, se
+        // queda parado hasta que el juego vuelve a dibujar.
         // SAFETY: punteros de salida locales.
-        match unsafe { self.duplication.AcquireNextFrame(wait, &mut info, &mut resource) } {
+        match unsafe { self.duplication.AcquireNextFrame(0, &mut info, &mut resource) } {
             Ok(()) => self.held = true,
             Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => return Ok(Grab::Same),
             Err(e) => return Err(e),
@@ -79,13 +85,13 @@ impl Screen {
                 }
             }
         }
-        if info.LastPresentTime == 0 && !moved {
-            return Ok(Grab::Same);
-        }
-        let ticks = info.LastPresentTime.max(info.LastMouseUpdateTime);
         match resource {
-            Some(r) => Ok(Grab::Frame(r.cast()?, from_ticks(ticks))),
-            None => Ok(Grab::Same),
+            Some(r) if info.LastPresentTime != 0 => {
+                let shown = from_ticks(info.LastPresentTime);
+                Ok(Grab::Frame(r.cast()?, shown, info.AccumulatedFrames.max(1)))
+            }
+            Some(r) if moved => Ok(Grab::Pointer(r.cast()?)),
+            _ => Ok(Grab::Same),
         }
     }
 

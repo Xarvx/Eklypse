@@ -1,10 +1,13 @@
 //! Implementación para Windows: DXGI/WGC → D3D11 → Media Foundation → WASAPI.
 
+mod aac;
+mod apps;
 mod audio;
 mod encoder;
 mod gpu;
 mod screen;
 mod session;
+mod stream;
 mod window;
 
 use std::sync::mpsc::Receiver;
@@ -18,8 +21,9 @@ use windows::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
 };
 
-pub use audio::{Device, microphones};
+pub use apps::{Program, Sound, programs};
 pub use encoder::encoders;
+pub use stream::{Device, Ear, microphones};
 
 /// COM y Media Foundation para el hilo actual.
 pub(crate) struct Runtime;

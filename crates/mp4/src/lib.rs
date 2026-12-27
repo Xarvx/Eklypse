@@ -152,7 +152,7 @@ mod tests {
         out
     }
 
-    fn check_payloads(movie: &Movie, file: &[u8], first: [usize; 2]) {
+    fn check_payloads<const N: usize>(movie: &Movie, file: &[u8], first: [usize; N]) {
         for (t, track) in movie.tracks.iter().enumerate() {
             for (i, s) in track.samples.iter().enumerate() {
                 let at = movie.offsets[t][i] as usize;
@@ -171,6 +171,27 @@ mod tests {
         assert_eq!(movie.tags, tags);
         assert!((movie.seconds() - 4.0).abs() < 0.02, "{}", movie.seconds());
         check_payloads(&movie, &file, [0, 0]);
+    }
+
+    #[test]
+    fn la_primera_pista_de_sonido_se_repite_al_final() {
+        let (mut tracks, tags) = clip();
+        for name in ["Micrófono", "Llamadas"] {
+            tracks.push(Track { name: name.into(), ..tracks[1].clone() });
+        }
+        let mut file = Vec::new();
+        write(&mut file, &tracks, &tags, |out, t, i| {
+            out.extend_from_slice(&payload(t, i, tracks[t].samples[i].size));
+            Ok(())
+        })
+        .unwrap();
+        // En el archivo hay una más, con los mismos datos; al leerlo no se ve.
+        assert_eq!(file.windows(4).filter(|w| *w == b"trak").count(), 5);
+        let sizes = tracks.iter().flat_map(|t| &t.samples).map(|s| s.size as usize);
+        assert!(file.len() - sizes.sum::<usize>() < 16_000);
+        let movie = Movie::read(&mut Cursor::new(&file)).unwrap();
+        assert_eq!(movie.tracks, tracks);
+        check_payloads(&movie, &file, [0; 4]);
     }
 
     #[test]

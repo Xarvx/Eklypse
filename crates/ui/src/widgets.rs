@@ -142,6 +142,50 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
+/// Algo que se oye o no. Como el interruptor: el sol a la vista, o detrás de la
+/// luna. Con una explicación para cuando está encendido y otra para apagado.
+/// Devuelve si ha cambiado.
+pub fn sun(ui: &mut Ui, words: &str, on: &mut bool, tips: [&str; 2]) -> bool {
+    let skin = Skin::of(ui);
+    let galley = ui.painter().layout_no_wrap(words.into(), body(14.5), Color32::PLACEHOLDER);
+    let size = vec2(galley.size().x + 35.0, HEIGHT);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let clicked = response.clicked();
+    *on ^= clicked;
+    let near = hover(ui, &response);
+    let t = ui.ctx().animate_bool_with_time(response.id.with("on"), *on, skin.quick * 1.6);
+    let ground = mix(skin.ground, skin.hover, near);
+    let painter = ui.painter();
+    painter.rect_filled(rect, ROUND, ground);
+    let center = pos2(rect.left() + 15.0, rect.center().y);
+    painter.circle_filled(center, 5.2, mix(skin.faint, skin.accent, t));
+    if t < 1.0 {
+        // Se aparta hacia fuera, sin pasar por encima del nombre.
+        let away = egui::lerp(2.7..=11.0, t);
+        painter.circle_filled(center - vec2(0.8, 0.6) * away, 5.0, ground);
+    }
+    let ink = mix(mix(skin.dim, skin.text, near), skin.text, t);
+    let at = pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0);
+    painter.galley(at, galley, ink);
+    focus_ring(ui, &response, rect);
+    let tip = if *on { tips[0] } else { tips[1] };
+    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
+    clicked
+}
+
+/// Nivel de un sonido, con una marca donde empieza a oírse bien. De 0 a 1.
+pub fn meter(ui: &mut Ui, level: f32, good: f32) {
+    let skin = Skin::of(ui);
+    let (rect, _) = ui.allocate_exact_size(vec2(180.0, HEIGHT - 4.0), Sense::hover());
+    let y = rect.center().y;
+    let at = |t: f32| egui::lerp(rect.x_range(), t.clamp(0.0, 1.0));
+    let painter = ui.painter();
+    painter.hline(rect.x_range(), y, Stroke::new(4.0, skin.line));
+    let ink = mix(skin.dim, skin.accent, (level / good).clamp(0.0, 1.0).powi(3));
+    painter.hline(rect.left()..=at(level), y, Stroke::new(4.0, ink));
+    painter.vline(at(good), y - 7.0..=y + 7.0, Stroke::new(1.5, skin.dim));
+}
+
 /// Opciones cortas en fila, para cuando se ven todas de un vistazo.
 pub fn choice<T: PartialEq + Copy>(ui: &mut Ui, value: &mut T, options: &[(T, &str)]) -> bool {
     let skin = Skin::of(ui);

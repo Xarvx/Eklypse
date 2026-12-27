@@ -50,16 +50,48 @@ fn window(paths: Paths, demo: Option<eklypse_ui::Demo>) -> anyhow::Result<()> {
     let locale = win::locale();
     #[cfg(not(windows))]
     let locale = std::env::var("LANG").unwrap_or_default();
-    let options = eklypse_ui::Options { paths, locale, microphones, demo };
+    let options = eklypse_ui::Options { paths, locale, sound: SOUND, demo };
     eklypse_ui::run(options).map_err(|e| anyhow::anyhow!("no se pudo abrir la ventana: {e}"))
 }
 
-fn microphones() -> Vec<(String, String)> {
-    #[cfg(windows)]
-    return eklypse_recorder::microphones().into_iter().map(|d| (d.id, d.name)).collect();
-    #[cfg(not(windows))]
-    Vec::new()
-}
+#[cfg(windows)]
+const SOUND: eklypse_ui::Sound = eklypse_ui::Sound {
+    microphones: || {
+        let list = eklypse_recorder::microphones().into_iter();
+        list.map(|eklypse_recorder::Device { id, name, wireless }| eklypse_ui::Microphone {
+            id,
+            name,
+            wireless,
+        })
+        .collect()
+    },
+    programs: |game| {
+        use eklypse_recorder::Sound;
+        use eklypse_ui::{Activity, Program};
+        let list = eklypse_recorder::programs(game).into_iter();
+        list.map(|p| Program {
+            name: eklypse_games::program_name(&p.path),
+            exe: p.exe,
+            activity: match p.sound {
+                Sound::Never => Activity::Open,
+                Sound::Ready => Activity::Quiet,
+                Sound::Playing => Activity::Playing,
+            },
+        })
+        .collect()
+    },
+    ear: |device| {
+        let ear = eklypse_recorder::Ear::open(device);
+        Box::new(move || ear.peak())
+    },
+};
+
+#[cfg(not(windows))]
+const SOUND: eklypse_ui::Sound = eklypse_ui::Sound {
+    microphones: Vec::new,
+    programs: |_| Vec::new(),
+    ear: |_| Box::new(|| None),
+};
 
 /// `--demo página --shot archivo.png --size 1120x740 --lang en`
 fn demo() -> eklypse_ui::Demo {

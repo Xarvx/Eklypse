@@ -68,9 +68,11 @@ impl Window {
     pub fn next(&mut self) -> windows::core::Result<Grab> {
         self.release();
         // Se vacía la cola y se queda el último: lo anterior ya es pasado.
+        let mut count = 0;
         while let Ok(frame) = self.pool.TryGetNextFrame() {
             self.release();
             self.held = Some(frame);
+            count += 1;
         }
         let Some(frame) = &self.held else { return Ok(Grab::Same) };
         let size = frame.ContentSize()?;
@@ -84,7 +86,9 @@ impl Window {
             self.pool.Recreate(&self.device, format, 2, size)?;
             return Ok(Grab::Same);
         }
-        Ok(Grab::Frame(texture, now()))
+        // El mismo reloj que `now`, pero del momento en que se compuso.
+        let shown = frame.SystemRelativeTime().map_or_else(|_| now(), |t| t.duration);
+        Ok(Grab::Frame(texture, shown, count))
     }
 
     pub fn release(&mut self) {

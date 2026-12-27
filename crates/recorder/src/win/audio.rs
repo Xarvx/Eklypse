@@ -1,539 +1,72 @@
-//! Sonido: captura con WASAPI, mezcla y compresión a AAC.
+//! El sonido: de todo lo que se quiere oír a las pistas del archivo.
 //!
 //! Se mezcla y comprime por tandas de 80 ms en lugar de cada 10 ms, que es lo
 //! normal en directo: para un búfer de repetición la latencia da igual. La
-//! excepción es la lectura del audio de un proceso, que no puede esperar.
+//! excepción es leer el sonido de un proceso, que no puede esperar. Por eso abrir
+//! flujos y buscar programas, que a veces tarda, lo hace otro hilo.
 
-use std::collections::VecDeque;
-use std::mem::ManuallyDrop;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Sender, channel};
-use std::thread::{self, JoinHandle};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::thread::{self, JoinHandle, Thread};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result};
-use eklypse_core::profile::{Audio, GameAudio};
-use windows::Win32::Foundation::PROPERTYKEY;
-use windows::Win32::Media::Audio::*;
-use windows::Win32::Media::MediaFoundation::*;
-use windows::Win32::System::Com::StructuredStorage::*;
-use windows::Win32::System::Com::*;
+use anyhow::Result;
+use eklypse_core::profile::{Audio, GameAudio, Voice};
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
-use windows::Win32::System::Variant::VT_BLOB;
-use windows::core::{GUID, HSTRING, IUnknown, Interface, PWSTR, implement, w};
+use windows::core::w;
 
+use super::aac::{Aac, PRIMING};
 use super::session::{Shared, Sleeper};
-use super::{Runtime, now};
+use super::stream::{Input, Stream, denied, samples, time_of};
+use super::{Runtime, apps, now};
 use crate::SECOND;
-use crate::save::{AUDIO_FRAME, AUDIO_RATE};
+use crate::mix::{CHANNELS, Layout, Limiter, Loudness, Queue, Stereo, add};
+use crate::save::AUDIO_FRAME;
 
-const CHANNELS: usize = 2;
 const TICK: Duration = Duration::from_millis(80);
-/// Windows solo guarda 30 ms del audio de un proceso, se pida lo que se pida, y
+/// Windows solo guarda 30 ms del sonido de un proceso, se pida lo que se pida, y
 /// lo que no se recoja a tiempo se pierde.
 const PROCESS_TICK: i64 = SECOND * 15 / 1000;
 /// Lo que se espera a que lleguen los datos de un instante antes de mezclarlo.
 const SETTLE: i64 = SECOND * 12 / 100;
-/// Desfase por debajo del cual dos paquetes se consideran seguidos. Menor que un
-/// paquete (10 ms) para que la pérdida de uno se note y se rellene en su sitio.
-const JITTER: i64 = AUDIO_RATE as i64 / 125;
+/// Cada cuánto se mira si los programas elegidos se han abierto o cerrado.
+const LOOK: Duration = Duration::from_secs(5);
+const STACK: usize = 256 * 1024;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Device {
-    pub id: String,
-    pub name: String,
-}
-
-/// Micrófonos conectados; el predeterminado, el primero.
-pub fn microphones() -> Vec<Device> {
-    let Ok(_runtime) = Runtime::start() else { return Vec::new() };
-    list_microphones().unwrap_or_else(|e| {
-        log::warn!("no se pudieron listar los micrófonos: {e:#}");
-        Vec::new()
-    })
-}
-
-fn list_microphones() -> Result<Vec<Device>> {
-    const FRIENDLY_NAME: PROPERTYKEY =
-        PROPERTYKEY { fmtid: GUID::from_u128(0xa45c254e_df1c_4efd_8020_67d146a850e0), pid: 14 };
-    // SAFETY: llamadas COM; las cadenas devueltas se copian y se liberan.
-    unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let main = all.GetDefaultAudioEndpoint(eCapture, eConsole).and_then(|d| d.GetId());
-        let main = main.map(|id| take_string(id)).unwrap_or_default();
-        let devices = all.EnumAudioEndpoints(eCapture, DEVICE_STATE_ACTIVE)?;
-        let mut out = Vec::new();
-        for i in 0..devices.GetCount()? {
-            let device = devices.Item(i)?;
-            let id = take_string(device.GetId()?);
-            let value = device.OpenPropertyStore(STGM_READ)?.GetValue(&FRIENDLY_NAME)?;
-            let name = PropVariantToStringAlloc(&value).map(|s| take_string(s)).unwrap_or_default();
-            out.push(Device { id, name });
-        }
-        out.sort_by_key(|d| d.id != main);
-        Ok(out)
-    }
-}
-
-unsafe fn take_string(text: PWSTR) -> String {
-    // SAFETY: lo garantiza quien llama: cadena válida asignada por COM.
-    unsafe {
-        let out = text.to_string().unwrap_or_default();
-        CoTaskMemFree(Some(text.0.cast_const().cast()));
-        out
-    }
-}
-
-/// Qué escuchar.
-#[derive(Clone, Debug)]
-enum Input {
-    Process(u32),
-    System,
-    Microphone(String),
-}
-
-#[implement(IActivateAudioInterfaceCompletionHandler)]
-struct Activated(Sender<()>);
-
-impl IActivateAudioInterfaceCompletionHandler_Impl for Activated_Impl {
-    fn ActivateCompleted(
-        &self,
-        _: windows::core::Ref<IActivateAudioInterfaceAsyncOperation>,
-    ) -> windows::core::Result<()> {
-        let _ = self.0.send(());
-        Ok(())
-    }
-}
-
-fn open_process(pid: u32) -> Result<IAudioClient> {
-    let mut params = AUDIOCLIENT_ACTIVATION_PARAMS {
-        ActivationType: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-        Anonymous: AUDIOCLIENT_ACTIVATION_PARAMS_0 {
-            ProcessLoopbackParams: AUDIOCLIENT_PROCESS_LOOPBACK_PARAMS {
-                TargetProcessId: pid,
-                ProcessLoopbackMode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-            },
-        },
-    };
-    let blob = BLOB { cbSize: size_of_val(&params) as u32, pBlobData: (&raw mut params).cast() };
-    let inner = PROPVARIANT_0_0 {
-        vt: VT_BLOB,
-        wReserved1: 0,
-        wReserved2: 0,
-        wReserved3: 0,
-        Anonymous: PROPVARIANT_0_0_0 { blob },
-    };
-    // Sin destruir: el blob apunta a la pila, no a memoria de COM.
-    let variant = ManuallyDrop::new(PROPVARIANT {
-        Anonymous: PROPVARIANT_0 { Anonymous: ManuallyDrop::new(inner) },
-    });
-    let (done, wait) = channel();
-    let handler: IActivateAudioInterfaceCompletionHandler = Activated(done).into();
-    // SAFETY: `params` y `variant` viven hasta que la operación termina.
-    unsafe {
-        let operation = ActivateAudioInterfaceAsync(
-            VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
-            &IAudioClient::IID,
-            Some(&raw const *variant),
-            &handler,
-        )?;
-        wait.recv_timeout(Duration::from_secs(3)).context("el audio del juego no responde")?;
-        let (mut result, mut interface) = (windows::core::HRESULT(0), None::<IUnknown>);
-        operation.GetActivateResult(&mut result, &mut interface)?;
-        result.ok()?;
-        Ok(interface.context("sin cliente de audio")?.cast()?)
-    }
-}
-
-fn open_endpoint(input: &Input) -> Result<IAudioClient> {
-    // SAFETY: llamadas COM con cadenas que viven durante la llamada.
-    unsafe {
-        let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = match input {
-            Input::Microphone(id) if !id.is_empty() => {
-                let id = HSTRING::from(id.as_str());
-                // Si el elegido está desenchufado se usa el predeterminado.
-                all.GetDevice(&id)
-                    .and_then(|d| {
-                        (d.GetState()? == DEVICE_STATE_ACTIVE)
-                            .then_some(d)
-                            .ok_or_else(windows::core::Error::empty)
-                    })
-                    .or_else(|_| all.GetDefaultAudioEndpoint(eCapture, eConsole))?
-            }
-            Input::Microphone(_) => all.GetDefaultAudioEndpoint(eCapture, eConsole)?,
-            _ => all.GetDefaultAudioEndpoint(eRender, eConsole)?,
-        };
-        Ok(device.Activate(CLSCTX_ALL, None)?)
-    }
-}
-
-impl Drop for Source {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
-
-/// Un flujo de WASAPI con sus muestras colocadas en la línea de tiempo.
-struct Source {
-    input: Input,
-    volume: f32,
-    stream: Option<(IAudioClient, IAudioCaptureClient)>,
-    retry: Instant,
-    /// Muestras pendientes; la primera corresponde al índice `start`.
-    pending: VecDeque<[f32; CHANNELS]>,
-    start: i64,
-}
-
-impl Source {
-    fn new(input: Input, volume: f32) -> Self {
-        let retry = Instant::now();
-        Self { input, volume, stream: None, retry, pending: VecDeque::new(), start: 0 }
-    }
-
-    fn open(&mut self) -> Result<()> {
-        let client = match &self.input {
-            Input::Process(pid) => match open_process(*pid) {
-                Ok(client) => client,
-                Err(e) => {
-                    // Windows anterior a la 2004: se graba todo el sistema.
-                    log::warn!("sin audio por proceso, se usa el del sistema: {e:#}");
-                    self.input = Input::System;
-                    open_endpoint(&self.input)?
-                }
-            },
-            other => open_endpoint(other)?,
-        };
-        let format = WAVEFORMATEX {
-            wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
-            nChannels: CHANNELS as u16,
-            nSamplesPerSec: AUDIO_RATE,
-            nAvgBytesPerSec: AUDIO_RATE * 8,
-            nBlockAlign: 8,
-            wBitsPerSample: 32,
-            cbSize: 0,
-        };
-        // Windows convierte frecuencia y canales: no hace falta remuestrear.
-        let mut flags =
-            AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
-        if !matches!(self.input, Input::Microphone(_)) {
-            flags |= AUDCLNT_STREAMFLAGS_LOOPBACK;
-        }
-        // SAFETY: `format` vive durante la llamada.
-        unsafe {
-            client.Initialize(AUDCLNT_SHAREMODE_SHARED, flags, SECOND / 2, 0, &format, None)?;
-            let capture = client.GetService()?;
-            client.Start()?;
-            self.stream = Some((client, capture));
-        }
-        Ok(())
-    }
-
-    fn stop(&mut self) {
-        self.retry = Instant::now();
-        if let Some((client, _)) = self.stream.take() {
-            // SAFETY: cliente iniciado por nosotros.
-            unsafe {
-                let _ = client.Stop();
-            }
-        }
-    }
-
-    /// Lee todo lo que haya. Si el dispositivo desaparece, reintenta cada segundo.
-    fn poll(&mut self, shared: &Shared) {
-        if self.stream.is_none() {
-            if Instant::now() < self.retry {
-                return;
-            }
-            self.retry = Instant::now() + Duration::from_secs(1);
-            if let Err(e) = self.open() {
-                log::warn!("audio no disponible ({:?}): {e:#}", self.input);
-                return;
-            }
-        }
-        if let Err(e) = self.read(shared) {
-            log::info!("el audio se reinicia ({:?}): {e}", self.input);
-            self.stop();
-        }
-    }
-
-    fn read(&mut self, shared: &Shared) -> windows::core::Result<()> {
-        let Some((_, capture)) = &self.stream else { return Ok(()) };
-        let capture = capture.clone();
-        // SAFETY: WASAPI garantiza `frames` muestras en `data` hasta soltarlas.
-        unsafe {
-            while capture.GetNextPacketSize()? > 0 {
-                let (mut data, mut frames, mut flags, mut at) = (std::ptr::null_mut(), 0, 0, 0);
-                capture.GetBuffer(&mut data, &mut frames, &mut flags, None, Some(&mut at))?;
-                let bad_time = flags & AUDCLNT_BUFFERFLAGS_TIMESTAMP_ERROR.0 as u32 != 0;
-                let at = if bad_time || at == 0 { now() } else { at as i64 };
-                if let Some(time) = shared.timeline.at(at) {
-                    let index = samples(time);
-                    if flags & AUDCLNT_BUFFERFLAGS_SILENT.0 as u32 != 0 || data.is_null() {
-                        self.put(index, std::iter::repeat_n([0.0; CHANNELS], frames as usize));
-                    } else {
-                        let data: &[[f32; CHANNELS]] =
-                            std::slice::from_raw_parts(data.cast(), frames as usize);
-                        self.put(index, data.iter().copied());
-                    }
-                }
-                capture.ReleaseBuffer(frames)?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Coloca un paquete en su sitio: rellena los huecos y descarta solapes.
-    fn put(&mut self, index: i64, data: impl Iterator<Item = [f32; CHANNELS]>) {
-        let end = self.start + self.pending.len() as i64;
-        let gap = index - end;
-        if gap.abs() <= JITTER && !self.pending.is_empty() {
-            self.pending.extend(data);
-        } else if gap >= 0 {
-            // Nunca más de 2 s de silencio de golpe: sería un salto de reloj.
-            if self.pending.is_empty() || gap > 2 * i64::from(AUDIO_RATE) {
-                self.pending.clear();
-                self.start = index;
-            } else {
-                self.pending.extend(std::iter::repeat_n([0.0; CHANNELS], gap as usize));
-            }
-            self.pending.extend(data);
-        } else {
-            self.pending.extend(data.skip(-gap as usize));
-        }
-    }
-
-    /// Suma a `out` lo que suena desde el índice `from`.
-    fn mix(&mut self, from: i64, out: &mut [[f32; CHANNELS]]) {
-        while self.start < from && self.pending.pop_front().is_some() {
-            self.start += 1;
-        }
-        if self.pending.is_empty() {
-            return;
-        }
-        let skip = (self.start - from).max(0) as usize;
-        for slot in out.iter_mut().skip(skip) {
-            let Some(s) = self.pending.pop_front() else { break };
-            self.start += 1;
-            for (o, v) in slot.iter_mut().zip(s) {
-                *o += v * self.volume;
-            }
-        }
-    }
-}
-
-fn samples(time: i64) -> i64 {
-    time * i64::from(AUDIO_RATE) / SECOND
-}
-
-fn time_of(sample: i64) -> i64 {
-    sample * SECOND / i64::from(AUDIO_RATE)
-}
-
-/// Codificador AAC de Windows.
-struct Aac {
-    transform: IMFTransform,
-    packet: Vec<u8>,
-}
-
-/// Adelanto con el que se colocan los paquetes para compensar el arranque del
-/// códec. El codificador mete 1024 muestras delante de la señal; casi todos los
-/// reproductores las hacen sonar, pero el de Windows las descarta y adelanta el
-/// resto. Con la mitad, en ambos queda a 11 ms de su sitio, que no se aprecia.
-const PRIMING: i64 = 512;
-
-impl Aac {
-    fn new(kbps: u32) -> Result<Self> {
-        const ENCODER: GUID = GUID::from_u128(0x93af0c51_2275_45d2_a35b_f2ba21caed00);
-        // SAFETY: configuración estándar de un codificador síncrono.
-        unsafe {
-            let transform: IMFTransform = CoCreateInstance(&ENCODER, None, CLSCTX_INPROC_SERVER)?;
-            let kind = |subtype: &GUID, bytes: u32| -> windows::core::Result<IMFMediaType> {
-                let t = MFCreateMediaType()?;
-                t.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio)?;
-                t.SetGUID(&MF_MT_SUBTYPE, subtype)?;
-                t.SetUINT32(&MF_MT_AUDIO_BITS_PER_SAMPLE, 16)?;
-                t.SetUINT32(&MF_MT_AUDIO_SAMPLES_PER_SECOND, AUDIO_RATE)?;
-                t.SetUINT32(&MF_MT_AUDIO_NUM_CHANNELS, CHANNELS as u32)?;
-                t.SetUINT32(&MF_MT_AUDIO_AVG_BYTES_PER_SECOND, bytes)?;
-                Ok(t)
-            };
-            let input = kind(&MFAudioFormat_PCM, AUDIO_RATE * 4)?;
-            input.SetUINT32(&MF_MT_AUDIO_BLOCK_ALIGNMENT, 4)?;
-            transform.SetInputType(0, &input, 0)?;
-            transform.SetOutputType(0, &kind(&MFAudioFormat_AAC, kbps * 125)?, 0)?;
-            transform.ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)?;
-            Ok(Self { transform, packet: Vec::new() })
-        }
-    }
-
-    /// Codifica un bloque de 1024 muestras y entrega lo que salga.
-    fn encode(
-        &mut self,
-        block: &[[f32; CHANNELS]],
-        time: i64,
-        mut sink: impl FnMut(&[u8]),
-    ) -> Result<()> {
-        let bytes = size_of::<[i16; CHANNELS]>() * block.len();
-        // SAFETY: el búfer se pide con el tamaño exacto que se escribe.
-        unsafe {
-            let buffer = MFCreateMemoryBuffer(bytes as u32)?;
-            let mut data = std::ptr::null_mut();
-            buffer.Lock(&mut data, None, None)?;
-            let out = std::slice::from_raw_parts_mut(data, bytes);
-            for (o, s) in out.as_chunks_mut::<2>().0.iter_mut().zip(block.as_flattened()) {
-                o.copy_from_slice(&((s.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes());
-            }
-            buffer.Unlock()?;
-            buffer.SetCurrentLength(bytes as u32)?;
-            let sample = MFCreateSample()?;
-            sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime(time)?;
-            sample.SetSampleDuration(time_of(block.len() as i64))?;
-            self.transform.ProcessInput(0, &sample, 0)?;
-
-            loop {
-                let info = self.transform.GetOutputStreamInfo(0)?;
-                let sample = MFCreateSample()?;
-                sample.AddBuffer(&MFCreateMemoryBuffer(info.cbSize.max(2048))?)?;
-                let mut slot = [MFT_OUTPUT_DATA_BUFFER::default()];
-                slot[0].pSample = ManuallyDrop::new(Some(sample));
-                let mut status = 0;
-                let result = self.transform.ProcessOutput(0, &mut slot, &mut status);
-                let sample = ManuallyDrop::take(&mut slot[0].pSample);
-                drop(ManuallyDrop::take(&mut slot[0].pEvents));
-                match result {
-                    Ok(()) => {}
-                    Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(()),
-                    Err(e) => return Err(e.into()),
-                }
-                let buffer = sample.context("AAC sin salida")?.ConvertToContiguousBuffer()?;
-                let (mut data, mut len) = (std::ptr::null_mut(), 0);
-                buffer.Lock(&mut data, None, Some(&mut len))?;
-                self.packet.clear();
-                self.packet.extend_from_slice(std::slice::from_raw_parts(data, len as usize));
-                buffer.Unlock()?;
-                if !self.packet.is_empty() {
-                    sink(&self.packet);
-                }
-            }
-        }
-    }
-}
-
-/// Una pista del archivo: una o más fuentes mezcladas.
-struct Track {
-    number: u8,
-    sources: Vec<Source>,
-    encoder: Aac,
-    /// Siguiente muestra que falta por mezclar.
-    next: Option<i64>,
-    /// Muestra con la que empieza el próximo paquete comprimido.
-    packet: i64,
-    block: Vec<[f32; CHANNELS]>,
-    meter: bool,
-    loudness: Loudness,
-}
-
-impl Track {
-    fn step(&mut self, shared: &Shared, horizon: i64) -> Result<()> {
-        for source in &mut self.sources {
-            source.poll(shared);
-        }
-        let frame = i64::from(AUDIO_FRAME);
-        let next = self.next.get_or_insert_with(|| {
-            // Alineado a bloques desde el origen de la línea de tiempo.
-            let first = horizon.max(0) / frame * frame;
-            self.packet = first - PRIMING;
-            first
-        });
-        while *next + frame <= horizon {
-            self.block.clear();
-            self.block.resize(AUDIO_FRAME as usize, [0.0; CHANNELS]);
-            for source in &mut self.sources {
-                source.mix(*next, &mut self.block);
-            }
-            if self.meter
-                && let Some((at, level)) = self.loudness.add(*next, &self.block)
-            {
-                shared.push_level(time_of(at), level);
-            }
-            let (number, packet) = (self.number, &mut self.packet);
-            self.encoder.encode(&self.block, time_of(*next), |data| {
-                shared.push(number, time_of(*packet), data);
-                *packet += frame;
-            })?;
-            *next += frame;
-        }
-        Ok(())
-    }
-}
-
-/// Volumen percibido por cuartos de segundo, de 0 a 255.
-#[derive(Default)]
-struct Loudness {
-    energy: f64,
-    count: u32,
-}
-
-impl Loudness {
-    fn add(&mut self, at: i64, block: &[[f32; CHANNELS]]) -> Option<(i64, u8)> {
-        self.energy += block.as_flattened().iter().map(|s| f64::from(s * s)).sum::<f64>();
-        self.count += block.len() as u32;
-        if self.count < AUDIO_RATE / eklypse_mp4::Tags::WAVE_RATE {
-            return None;
-        }
-        let rms = (self.energy / f64::from(self.count) / CHANNELS as f64).sqrt();
-        let start = at + block.len() as i64 - i64::from(self.count);
-        *self = Self::default();
-        // De −48 dB (casi silencio) a −8 dB (una explosión).
-        let level = ((20.0 * rms.max(1e-6).log10() + 48.0) / 40.0).clamp(0.0, 1.0);
-        Some((start.max(0), (level * 255.0) as u8))
-    }
-}
-
-/// Pistas que tendrá el archivo: nombre y caudal.
-pub fn layout(audio: &Audio) -> Vec<(String, u32)> {
-    let game = audio.game != GameAudio::Off;
-    let names: &[&str] = match (game, audio.mic) {
-        (false, false) => &[],
-        (true, true) if audio.separate => &["Juego", "Micrófono"],
-        (true, true) => &["Juego y micrófono"],
-        (true, false) => &["Juego"],
-        (false, true) => &["Micrófono"],
-    };
-    names.iter().map(|n| ((*n).to_owned(), audio.kbps)).collect()
-}
-
-/// Hilo de audio; se detiene al soltarlo.
+/// El hilo de sonido; se detiene al soltarlo.
 pub struct Listener {
     stop: Arc<AtomicBool>,
+    changes: Sender<Audio>,
     thread: Option<JoinHandle<()>>,
 }
 
 impl Listener {
-    pub fn start(audio: &Audio, pid: u32, shared: Arc<Shared>) -> Option<Self> {
-        let tracks = layout(audio).len();
-        if tracks == 0 {
+    /// `None` si no hay nada que oír.
+    pub fn start(audio: &Audio, layout: &Layout, game: u32, shared: Arc<Shared>) -> Option<Self> {
+        if layout.tracks == 0 {
             return None;
         }
         let stop = Arc::new(AtomicBool::new(false));
-        let (audio, flag) = (audio.clone(), stop.clone());
-        let thread = thread::Builder::new()
-            .name("audio".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                if let Err(e) = listen(&audio, pid, &shared, &flag) {
-                    log::error!("el audio se ha detenido: {e:#}");
-                }
-            })
-            .ok()?;
-        Some(Self { stop, thread: Some(thread) })
+        let (changes, inbox) = channel();
+        let (audio, layout, flag) = (audio.clone(), layout.clone(), stop.clone());
+        let work = move || {
+            if let Err(e) = listen(audio, layout, game, &shared, &flag, &inbox) {
+                log::error!("el sonido se ha detenido: {e:#}");
+            }
+        };
+        let thread =
+            thread::Builder::new().name("sonido".into()).stack_size(STACK).spawn(work).ok()?;
+        Some(Self { stop, changes, thread: Some(thread) })
     }
-}
 
-impl Listener {
+    /// Cambia lo que se oye sin cortar lo que ya sonaba. Tiene que caber en el
+    /// reparto con el que se empezó.
+    pub fn tune(&self, audio: &Audio) {
+        let _ = self.changes.send(audio.clone());
+        self.wake();
+    }
+
     /// Avisa de que la captura se ha pausado o reanudado.
     pub fn wake(&self) {
         if let Some(thread) = &self.thread {
@@ -552,36 +85,16 @@ impl Drop for Listener {
     }
 }
 
-fn listen(audio: &Audio, pid: u32, shared: &Shared, stop: &AtomicBool) -> Result<()> {
+fn listen(
+    audio: Audio,
+    layout: Layout,
+    game: u32,
+    shared: &Arc<Shared>,
+    stop: &AtomicBool,
+    changes: &Receiver<Audio>,
+) -> Result<()> {
     let _runtime = Runtime::start()?;
-    let game = match audio.game {
-        GameAudio::Off => None,
-        GameAudio::Game if pid != 0 => Some(Input::Process(pid)),
-        _ => Some(Input::System),
-    };
-    let game = game.map(|input| Source::new(input, audio.game_volume));
-    let mic = audio
-        .mic
-        .then(|| Source::new(Input::Microphone(audio.mic_device.clone()), audio.mic_volume));
-    let groups: Vec<Vec<Source>> = if audio.separate {
-        game.into_iter().chain(mic).map(|s| vec![s]).collect()
-    } else {
-        vec![game.into_iter().chain(mic).collect()]
-    };
-    let mut tracks = Vec::new();
-    for (i, sources) in groups.into_iter().filter(|g| !g.is_empty()).enumerate() {
-        tracks.push(Track {
-            number: i as u8 + 1,
-            sources,
-            encoder: Aac::new(audio.kbps)?,
-            next: None,
-            packet: 0,
-            block: Vec::new(),
-            // La corona enseña el sonido del juego, no la voz.
-            meter: i == 0,
-            loudness: Loudness::default(),
-        });
-    }
+    let mut mixer = Mixer::new(audio, layout, game, shared.clone())?;
     // Prioridad de audio: con el juego a tope, un retraso de 15 ms es un corte.
     let mut task = 0;
     // SAFETY: afecta solo a este hilo y termina con él.
@@ -592,30 +105,27 @@ fn listen(audio: &Audio, pid: u32, shared: &Shared, stop: &AtomicBool) -> Result
     let sleeper = Sleeper::new();
     let (mut quiet, mut next_mix) = (0, 0);
     while !stop.load(Ordering::Relaxed) {
-        let mut hurry = false;
-        for source in tracks.iter_mut().flat_map(|t| &mut t.sources) {
-            if matches!(source.input, Input::Process(_)) {
-                source.poll(shared);
-                hurry = true;
-            }
+        if let Some(audio) = changes.try_iter().last() {
+            mixer.tune(audio);
         }
-        if now() >= next_mix {
+        mixer.collect();
+        mixer.request();
+        let due = now() >= next_mix;
+        let hurry = mixer.poll(due);
+        if due {
             next_mix = now() + TICK.as_micros() as i64 * 10;
             quiet = if shared.timeline.is_paused() { quiet + 1 } else { 0 };
-            let horizon = samples((shared.timeline.current() - SETTLE).max(0));
-            for track in &mut tracks {
-                track.step(shared, horizon)?;
-            }
+            mixer.step(samples((shared.timeline.current() - SETTLE).max(0)))?;
         }
         // Al pausar se recoge lo que quedaba en camino y luego se duerme del
         // todo, sin mantener despierto el motor de audio de Windows.
         if quiet > 2 {
-            for source in tracks.iter_mut().flat_map(|t| &mut t.sources) {
-                source.stop();
-            }
+            mixer.rest();
             while shared.timeline.is_paused() && !stop.load(Ordering::Relaxed) {
                 thread::park();
+                mixer.rest();
             }
+            mixer.wake();
             quiet = 0;
         } else if hurry {
             sleeper.until(now() + PROCESS_TICK);
@@ -626,172 +136,418 @@ fn listen(audio: &Audio, pid: u32, shared: &Shared, stop: &AtomicBool) -> Result
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Algo que se oye, con lo que ha llegado y falta por mezclar.
+struct Source {
+    voice: Voice,
+    input: Input,
+    volume: f32,
+    stream: Option<Stream>,
+    /// Flujo que se ha pedido abrir y todavía no ha llegado.
+    asked: Option<u32>,
+    /// Cuándo volver a pedirlo y cuántas veces seguidas ha fallado.
+    retry: Instant,
+    failures: u32,
+    queue: Queue,
+    /// Ya no se escucha: se va en cuanto se mezcle lo que le queda.
+    leaving: bool,
+}
 
-    fn source() -> Source {
-        Source::new(Input::System, 1.0)
-    }
-
-    fn mixed(s: &mut Source, from: i64, n: usize) -> Vec<f32> {
-        let mut out = vec![[0.0; CHANNELS]; n];
-        s.mix(from, &mut out);
-        out.iter().map(|f| f[0]).collect()
-    }
-
-    #[test]
-    fn los_huecos_se_rellenan_con_silencio() {
-        let mut s = source();
-        s.put(100, std::iter::repeat_n([0.5; 2], 10));
-        s.put(100 + 10 + 3000, std::iter::repeat_n([0.25; 2], 10));
-        let out = mixed(&mut s, 90, 3040);
-        assert_eq!(out[..10], [0.0; 10]);
-        assert_eq!(out[10..20], [0.5; 10]);
-        assert_eq!(out[20..3020], [0.0; 3000]);
-        assert_eq!(out[3020..3030], [0.25; 10]);
-        assert_eq!(out[3030..], [0.0; 10]);
-    }
-
-    #[test]
-    fn el_temblor_de_reloj_no_corta_el_sonido() {
-        let mut s = source();
-        for (i, jitter) in [0i64, 30, -40, 120, -5].into_iter().enumerate() {
-            s.put(i as i64 * 480 + jitter, std::iter::repeat_n([1.0; 2], 480));
+impl Source {
+    fn new(voice: Voice, input: Input, volume: f32) -> Self {
+        Self {
+            voice,
+            input,
+            volume,
+            stream: None,
+            asked: None,
+            retry: Instant::now(),
+            failures: 0,
+            queue: Queue::default(),
+            leaving: false,
         }
-        assert_eq!(mixed(&mut s, 0, 2400), vec![1.0; 2400]);
     }
 
-    #[test]
-    fn las_fuentes_se_suman_con_su_volumen() {
-        let (mut a, mut b) = (source(), source());
-        b.volume = 0.5;
-        a.put(0, std::iter::repeat_n([0.2; 2], 8));
-        b.put(4, std::iter::repeat_n([0.4; 2], 4));
-        let mut out = vec![[0.0; CHANNELS]; 8];
-        a.mix(0, &mut out);
-        b.mix(0, &mut out);
-        assert!((out[0][0] - 0.2).abs() < 1e-6);
-        assert!((out[6][1] - 0.4).abs() < 1e-6);
+    /// Escucha un proceso y no un dispositivo.
+    fn is_process(&self) -> bool {
+        matches!(self.input, Input::Process(_))
     }
 
-    #[test]
-    fn el_medidor_distingue_silencio_y_ruido() {
-        let quarter = (AUDIO_RATE / 4) as usize;
-        let level = |v: f32| Loudness::default().add(0, &vec![[v; 2]; quarter]).unwrap().1;
-        assert_eq!(level(0.0), 0);
-        assert!(level(0.05) > 60 && level(0.05) < 180);
-        assert_eq!(level(0.9), 255);
+    fn close(&mut self) {
+        self.stream = None;
+        self.asked = None;
+        self.retry = Instant::now();
     }
 
-    #[test]
-    fn el_codificador_aac_funciona() {
-        let _runtime = Runtime::start().unwrap();
-        let mut aac = Aac::new(160).unwrap();
-        let (mut packets, mut bytes) = (0, 0);
-        for i in 0..100i64 {
-            let block: Vec<_> =
-                (0..1024).map(|n| [((i * 1024 + n) as f32 * 0.05).sin() * 0.5; CHANNELS]).collect();
-            aac.encode(&block, time_of(i * 1024), |d| {
-                packets += 1;
-                bytes += d.len();
-            })
-            .unwrap();
+    fn leave(&mut self) {
+        self.close();
+        self.leaving = true;
+    }
+}
+
+/// Una pista del archivo.
+struct Track {
+    encoder: Aac,
+    limiter: Limiter,
+    block: Vec<Stereo>,
+    /// Muestra con la que empieza el próximo paquete comprimido.
+    packet: i64,
+}
+
+struct Mixer {
+    shared: Arc<Shared>,
+    /// Proceso del juego.
+    game: u32,
+    audio: Audio,
+    layout: Layout,
+    /// El juego, si se oye, va el primero.
+    sources: Vec<Source>,
+    tracks: Vec<Track>,
+    asks: Sender<Ask>,
+    finds: Receiver<Find>,
+    ticket: u32,
+    /// Siguiente muestra que falta por mezclar.
+    next: Option<i64>,
+    loudness: Loudness,
+    scratch: Vec<Stereo>,
+    /// Este Windows es anterior a la versión 2004 y no sabe escuchar un solo
+    /// proceso: se graba todo lo que suena.
+    whole: bool,
+}
+
+impl Mixer {
+    fn new(audio: Audio, layout: Layout, game: u32, shared: Arc<Shared>) -> Result<Self> {
+        let silence = vec![[0.0; CHANNELS]; AUDIO_FRAME as usize];
+        let mut tracks = Vec::new();
+        for _ in 0..layout.tracks {
+            tracks.push(Track {
+                encoder: Aac::new(layout.kbps)?,
+                limiter: Limiter::default(),
+                block: silence.clone(),
+                packet: 0,
+            });
         }
-        assert!((95..=100).contains(&packets), "{packets}");
-        // 160 kbps son unos 427 bytes por bloque.
-        assert!((200..600).contains(&(bytes / packets)), "{}", bytes / packets);
-    }
-
-    /// Instante en que Windows reproduce un chasquido situado en la muestra
-    /// `click`, dentro de un MP4 cuya pista empieza en `start` o con `delay`.
-    fn heard(click: usize, start: u64, delay: u64) -> f64 {
-        use eklypse_mp4::{Kind, Sample, Tags, Track, codec};
-        let mut aac = Aac::new(192).unwrap();
-        let mut packets = Vec::new();
-        for i in 0..40usize {
-            let mut block = vec![[0.0; CHANNELS]; 1024];
-            if i == click / 1024 {
-                block[click % 1024] = [0.9; CHANNELS];
-            }
-            aac.encode(&block, time_of(i as i64 * 1024), |d| packets.push(d.to_vec())).unwrap();
-        }
-        let track = Track {
-            kind: Kind::Audio,
-            name: String::new(),
-            timescale: AUDIO_RATE,
-            size: (0, 0),
-            entry: codec::mp4a(AUDIO_RATE, 2, 192_000, &[0x11, 0x90]),
-            samples: packets
-                .iter()
-                .map(|p| Sample { size: p.len() as u32, duration: 1024, shift: 0, sync: true })
-                .collect(),
-            start,
-            delay,
-            length: None,
+        let (asks, inbox) = channel();
+        let (outbox, finds) = channel();
+        let reader = thread::current();
+        // Se queda suelto: termina solo cuando nadie le pide nada más.
+        thread::Builder::new()
+            .name("programas".into())
+            .stack_size(STACK)
+            .spawn(move || scout(&inbox, &outbox, &reader, game))?;
+        let mut mixer = Self {
+            shared,
+            game,
+            audio: Audio::default(),
+            layout,
+            sources: Vec::new(),
+            tracks,
+            asks,
+            finds,
+            ticket: 0,
+            next: None,
+            loudness: Loudness::default(),
+            scratch: silence,
+            whole: false,
         };
-        let name = format!("ek-clic-{}-{click}-{start}-{delay}.mp4", std::process::id());
-        let path = std::env::temp_dir().join(name);
-        let mut file = std::fs::File::create(&path).unwrap();
-        eklypse_mp4::write(&mut file, &[track], &Tags::default(), |out, _, i| {
-            std::io::Write::write_all(out, &packets[i])
-        })
-        .unwrap();
-        drop(file);
-        let mut peak = (0.0f32, 0.0f64);
-        // SAFETY: lectura estándar con Media Foundation.
-        unsafe {
-            let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path.as_path()), None).unwrap();
-            let kind = MFCreateMediaType().unwrap();
-            kind.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Audio).unwrap();
-            kind.SetGUID(&MF_MT_SUBTYPE, &MFAudioFormat_Float).unwrap();
-            let stream = MF_SOURCE_READER_FIRST_AUDIO_STREAM.0 as u32;
-            reader.SetCurrentMediaType(stream, None, &kind).unwrap();
-            loop {
-                let (mut flags, mut time, mut sample) = (0, 0, None);
-                reader
-                    .ReadSample(
-                        stream,
-                        0,
-                        None,
-                        Some(&mut flags),
-                        Some(&mut time),
-                        Some(&mut sample),
-                    )
-                    .unwrap();
-                if let Some(sample) = sample {
-                    let buffer = sample.ConvertToContiguousBuffer().unwrap();
-                    let (mut data, mut len) = (std::ptr::null_mut(), 0);
-                    buffer.Lock(&mut data, None, Some(&mut len)).unwrap();
-                    let data =
-                        std::slice::from_raw_parts(data.cast::<[f32; 2]>(), len as usize / 8);
-                    for (i, s) in data.iter().enumerate() {
-                        if s[0].abs() > peak.0 {
-                            peak = (s[0].abs(), time as f64 * 0.0048 + i as f64);
-                        }
-                    }
-                    buffer.Unlock().unwrap();
-                }
-                if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
-                    break;
+        mixer.tune(audio);
+        Ok(mixer)
+    }
+
+    /// Ajusta las fuentes a lo que se quiere oír ahora.
+    fn tune(&mut self, audio: Audio) {
+        let game = match audio.game {
+            GameAudio::Off => None,
+            GameAudio::Game if self.game != 0 && !self.whole => Some(Input::Process(self.game)),
+            _ => Some(Input::System),
+        };
+        let mic = audio.mic.then(|| Input::Microphone(audio.mic_device.clone()));
+        self.set(&Voice::Game, game, audio.game_volume);
+        self.set(&Voice::Mic, mic, audio.mic_volume);
+        for source in &mut self.sources {
+            if let Voice::App(exe) = &source.voice {
+                match audio.apps_on().find(|app| app.exe == *exe) {
+                    Some(app) => source.volume = app.volume,
+                    None => source.leave(),
                 }
             }
         }
-        let _ = std::fs::remove_file(path);
-        peak.1
+        self.audio = audio;
+        self.search();
     }
 
-    #[test]
-    fn windows_reproduce_el_sonido_en_su_sitio() {
-        let _runtime = Runtime::start().unwrap();
-        for delay in [0, 700, 5000] {
-            let at = heard(12_000, 0, delay);
-            assert!((at - 12_000.0 - delay as f64).abs() < 30.0, "retardo {delay}: {at}");
+    fn set(&mut self, voice: &Voice, input: Option<Input>, volume: f32) {
+        let current = self.sources.iter_mut().find(|s| s.voice == *voice && !s.leaving);
+        if let Some(source) = current {
+            if input.as_ref() == Some(&source.input) {
+                source.volume = volume;
+                return;
+            }
+            source.leave();
         }
-        // Windows 10 no hace caso a un inicio oculto y las versiones recientes sí.
-        // Como el mismo clip sonaría distinto en cada una, Eklypse no los usa.
-        let at = heard(12_000, 3000, 0);
-        let (ignored, honored) = (at - 15_000.0, at - 9000.0);
-        assert!(ignored.abs() < 30.0 || honored.abs() < 30.0, "{at}");
+        if let Some(input) = input {
+            let place = if *voice == Voice::Game { 0 } else { self.sources.len() };
+            self.sources.insert(place, Source::new(voice.clone(), input, volume));
+        }
+    }
+
+    /// Encarga buscar los programas elegidos.
+    fn search(&self) {
+        let apps = self.audio.apps_on().filter(|_| !self.whole);
+        let _ = self.asks.send(Ask::Apps(apps.map(|app| app.exe.clone()).collect()));
+    }
+
+    /// Recoge lo que ha encontrado y abierto el otro hilo.
+    fn collect(&mut self) {
+        while let Ok(find) = self.finds.try_recv() {
+            match find {
+                Find::Opened(ticket, result) => self.opened(ticket, result),
+                Find::App(exe, pid, stream) => {
+                    // Puede que ya no se quiera oír.
+                    let app = self.audio.apps_on().find(|app| app.exe == exe);
+                    let Some(volume) = app.map(|app| app.volume) else { continue };
+                    let (voice, input) = (Voice::App(exe), Input::Process(pid));
+                    let known = |s: &Source| s.voice == voice && s.input == input;
+                    let place = self.sources.iter().position(known).unwrap_or_else(|| {
+                        self.sources.push(Source::new(voice, input, volume));
+                        self.sources.len() - 1
+                    });
+                    let source = &mut self.sources[place];
+                    source.stream = Some(stream);
+                    source.volume = volume;
+                    source.leaving = false;
+                }
+                Find::Gone(pid) => {
+                    let gone = |s: &&mut Source| {
+                        matches!(s.voice, Voice::App(_)) && s.input == Input::Process(pid)
+                    };
+                    self.sources.iter_mut().filter(gone).for_each(Source::leave);
+                }
+            }
+        }
+    }
+
+    /// Le pide lo que falte.
+    fn request(&mut self) {
+        for source in &mut self.sources {
+            let missing = source.stream.is_none() && source.asked.is_none() && !source.leaving;
+            // Los programas los busca y los abre el otro hilo por su cuenta.
+            if missing && !matches!(source.voice, Voice::App(_)) && Instant::now() >= source.retry {
+                self.ticket += 1;
+                source.asked = Some(self.ticket);
+                let _ = self.asks.send(Ask::Open(self.ticket, source.input.clone()));
+            }
+        }
+    }
+
+    fn opened(&mut self, ticket: u32, result: Result<Stream>) {
+        let asked = |s: &&mut Source| s.asked == Some(ticket);
+        let Some(source) = self.sources.iter_mut().find(asked) else { return };
+        source.asked = None;
+        let error = match result {
+            Ok(stream) => {
+                source.stream = Some(stream);
+                source.failures = 0;
+                return;
+            }
+            Err(e) => e,
+        };
+        if source.failures == 0 {
+            log::warn!("no se puede abrir el sonido ({:?}): {error:#}", source.voice);
+            if source.voice == Voice::Mic && denied(&error) {
+                self.shared.mic_denied.store(true, Ordering::Relaxed);
+            }
+        }
+        // Un micrófono que no está puede enchufarse en cualquier momento.
+        source.failures += 1;
+        source.retry = Instant::now() + Duration::from_secs(source.failures.min(10).into());
+        if source.is_process() && source.failures == 3 {
+            log::warn!("no se deja escuchar solo el juego: se graba todo lo que suene");
+            self.whole = true;
+            self.tune(self.audio.clone());
+        }
+    }
+
+    /// Lee lo que haya llegado: los procesos siempre y lo demás si `all`. Dice si
+    /// hay algún proceso, que no admite retrasos.
+    fn poll(&mut self, all: bool) -> bool {
+        let shared = self.shared.clone();
+        self.each(|stream, queue, process| {
+            if !process && !all {
+                return Ok(());
+            }
+            stream.read(|at, sound| {
+                if let Some(time) = shared.timeline.at(at) {
+                    queue.put(samples(time), sound);
+                }
+            })
+        });
+        self.sources.iter().any(|s| s.is_process() && s.stream.is_some())
+    }
+
+    /// Hace algo con cada flujo abierto y suelta los que ya no funcionen, por
+    /// ejemplo porque se ha desenchufado el dispositivo. `request` pedirá otro.
+    fn each(
+        &mut self,
+        mut work: impl FnMut(&mut Stream, &mut Queue, bool) -> windows::core::Result<()>,
+    ) {
+        for source in &mut self.sources {
+            let process = source.is_process();
+            let Some(stream) = &mut source.stream else { continue };
+            let Err(e) = work(stream, &mut source.queue, process) else { continue };
+            log::info!("el sonido se vuelve a abrir ({:?}): {e}", source.voice);
+            source.close();
+            // Los programas los vuelve a buscar el otro hilo.
+            if let (Voice::App(_), Input::Process(pid)) = (&source.voice, &source.input) {
+                let _ = self.asks.send(Ask::Lost(*pid));
+                source.leaving = true;
+            }
+        }
+    }
+
+    /// Mezcla y comprime todo lo anterior a la muestra `horizon`.
+    fn step(&mut self, horizon: i64) -> Result<()> {
+        let frame = i64::from(AUDIO_FRAME);
+        let mut next = self.next.unwrap_or_else(|| {
+            // Alineado a bloques desde el origen de la línea de tiempo.
+            let first = horizon.max(0) / frame * frame;
+            self.tracks.iter_mut().for_each(|t| t.packet = first - PRIMING);
+            first
+        });
+        while next + frame <= horizon {
+            self.block(next)?;
+            next += frame;
+        }
+        self.next = Some(next);
+        self.sources.retain(|s| !s.leaving || !s.queue.is_empty());
+        Ok(())
+    }
+
+    fn block(&mut self, at: i64) -> Result<()> {
+        for track in &mut self.tracks {
+            track.block.fill([0.0; CHANNELS]);
+        }
+        let games = self.sources.iter().take_while(|s| s.voice == Voice::Game).count();
+        for i in 0..=self.sources.len() {
+            // La corona enseña el sonido del juego, no el de quien habla. Sin
+            // juego, el de todo.
+            let heard = if games > 0 { games } else { self.sources.len() };
+            if i == heard
+                && let Some((start, level)) = self.loudness.add(at, &self.tracks[0].block)
+            {
+                self.shared.push_level(time_of(start), level);
+            }
+            let Some(source) = self.sources.get_mut(i) else { break };
+            if !source.queue.take(at, &mut self.scratch) {
+                continue;
+            }
+            add(&mut self.tracks[0].block, &self.scratch, source.volume);
+            if let Some(own) = self.layout.track_of(&source.voice) {
+                add(&mut self.tracks[own].block, &self.scratch, source.volume);
+            }
+        }
+        for (i, track) in self.tracks.iter_mut().enumerate() {
+            track.limiter.run(&mut track.block);
+            let packet = &mut track.packet;
+            track.encoder.encode(&track.block, time_of(at), |data| {
+                self.shared.push(i as u8 + 1, time_of(*packet), data);
+                *packet += i64::from(AUDIO_FRAME);
+            })?;
+        }
+        Ok(())
+    }
+
+    /// Deja de escuchar, también lo que se haya terminado de abrir ahora.
+    fn rest(&mut self) {
+        self.collect();
+        self.each(|stream, _, _| stream.stop());
+        let _ = self.asks.send(Ask::Rest);
+    }
+
+    fn wake(&mut self) {
+        self.each(|stream, _, _| stream.resume());
+        self.search();
+    }
+}
+
+/// Encargos para el hilo que abre flujos.
+enum Ask {
+    /// Abrir uno y entregarlo con este número.
+    Open(u32, Input),
+    /// Programas que hay que tener localizados a partir de ahora.
+    Apps(Vec<String>),
+    /// No buscar más hasta que se vuelvan a pedir.
+    Rest,
+    /// El flujo de este proceso se ha roto.
+    Lost(u32),
+}
+
+enum Find {
+    Opened(u32, Result<Stream>),
+    /// Un programa elegido, con su proceso.
+    App(String, u32, Stream),
+    /// Ese proceso ya no hay que escucharlo.
+    Gone(u32),
+}
+
+/// Abre flujos y busca los programas elegidos. Mientras no haya ninguno, duerme.
+fn scout(asks: &Receiver<Ask>, finds: &Sender<Find>, reader: &Thread, game: u32) {
+    let _runtime = match Runtime::start() {
+        Ok(runtime) => runtime,
+        Err(e) => return log::error!("no se puede abrir el sonido: {e}"),
+    };
+    let tell = |find| {
+        let _ = finds.send(find);
+        reader.unpark();
+    };
+    let mut wanted: Vec<String> = Vec::new();
+    let mut open: Vec<(String, u32)> = Vec::new();
+    let mut look = Instant::now();
+    loop {
+        let ask = if wanted.is_empty() {
+            asks.recv().map_err(|_| RecvTimeoutError::Disconnected)
+        } else {
+            asks.recv_timeout(look.saturating_duration_since(Instant::now()))
+        };
+        match ask {
+            Ok(Ask::Open(ticket, input)) => tell(Find::Opened(ticket, Stream::open(&input))),
+            Ok(Ask::Lost(pid)) => open.retain(|o| o.1 != pid),
+            Ok(Ask::Rest) => wanted.clear(),
+            Ok(Ask::Apps(list)) => {
+                open.retain(|o| list.contains(&o.0));
+                wanted = list;
+                look = Instant::now();
+            }
+            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Timeout) => {
+                look = Instant::now() + LOOK;
+                let found = match apps::targets(&wanted, game) {
+                    Ok(found) => found,
+                    Err(e) => {
+                        log::debug!("no se pudieron buscar los programas: {e:#}");
+                        continue;
+                    }
+                };
+                open.retain(|o| {
+                    let stays = found.contains(o);
+                    if !stays {
+                        tell(Find::Gone(o.1));
+                    }
+                    stays
+                });
+                for target in found {
+                    if open.contains(&target) {
+                        continue;
+                    }
+                    match Stream::open(&Input::Process(target.1)) {
+                        Ok(stream) => {
+                            log::info!("también se oye {}", target.0);
+                            tell(Find::App(target.0.clone(), target.1, stream));
+                            open.push(target);
+                        }
+                        Err(e) => log::debug!("{} no se deja escuchar: {e:#}", target.0),
+                    }
+                }
+            }
+        }
     }
 }

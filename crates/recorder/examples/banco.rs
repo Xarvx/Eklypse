@@ -9,6 +9,15 @@
 //!
 //! Opciones: `segundos=8 fps=60 codec=hevc metodo=ventana ritmo=variable
 //! disco=si cambio=si salida=carpeta conservar=si comprobar=archivo`
+//!
+//! `metodo=ventana oculta=si` deja la ventana detrás de las demás, sin estorbar.
+//!
+//! Con `juego=Nombre.exe` graba la ventana de un programa que ya esté abierto,
+//! sin abrir nada ni molestarle, y cuenta qué ha sido de cada imagen.
+//!
+//! El sonido: `micro=si programas=uno.exe,otro.exe pistas=si` dicen qué se oye.
+//! `voces=si` abre además dos programas que emiten un tono cada uno, los enciende
+//! y los apaga a mitad del clip y comprueba qué se oye en cada pista.
 
 #[cfg(not(windows))]
 fn main() {
@@ -17,7 +26,12 @@ fn main() {
 
 #[cfg(windows)]
 fn main() -> anyhow::Result<()> {
-    if std::env::args().nth(1).as_deref() == Some("ventana") { stage::run() } else { bench::run() }
+    let mut args = std::env::args().skip(1);
+    match args.next().as_deref() {
+        Some("ventana") => stage::run(),
+        Some("tono") => stage::sing(args.next().and_then(|a| a.parse().ok()).unwrap_or(1000.0)),
+        _ => bench::run(),
+    }
 }
 
 /// La ventana que hace de juego.
@@ -69,14 +83,20 @@ mod stage {
             // ventana de herramientas no estorba, pero Windows no deja capturarla
             // por separado.
             let alone = std::env::args().any(|a| a == "sola");
-            let kind = if alone { WS_EX_APPWINDOW } else { WS_EX_TOOLWINDOW };
+            // Detrás de todo tampoco estorba.
+            let hidden = std::env::args().any(|a| a == "oculta");
+            let kind = match (alone, hidden) {
+                (true, true) => WS_EX_APPWINDOW,
+                (true, false) => WS_EX_TOPMOST | WS_EX_APPWINDOW,
+                _ => WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
+            };
             // «activa» sí toma el foco: hace de juego para el programa entero.
             let active = std::env::args().any(|a| a == "activa");
             let big = std::env::args().any(|a| a == "grande");
             let (wide, tall) = if big { (1920, 1080) } else { (1280, 720) };
             let quiet = if active { WINDOW_EX_STYLE(0) } else { WS_EX_NOACTIVATE };
             let window = CreateWindowExW(
-                WS_EX_TOPMOST | quiet | kind,
+                quiet | kind,
                 w!("EklypseBanco"),
                 w!("Banco de Eklypse"),
                 WS_POPUP,
@@ -89,23 +109,25 @@ mod stage {
                 Some(instance.into()),
                 None,
             )?;
+            if hidden {
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, flags)?;
+            }
             let _ = ShowWindow(window, if active { SW_SHOW } else { SW_SHOWNOACTIVATE });
             if active {
                 let _ = SetForegroundWindow(window);
             }
             println!("{}", window.0 as usize);
             std::io::stdout().flush()?;
-            std::thread::spawn(|| {
-                if let Err(e) = beep() {
+            std::thread::spawn(move || {
+                // Un tono de 1 kHz muy flojo mientras dura el destello.
+                let loud = if hidden { 0.002 } else { 0.01 };
+                let beep = |at: f64| if at.fract() < 0.1 { loud } else { 0.0 };
+                if let Err(e) = play(1000.0, beep) {
                     eprintln!("sin sonido de prueba: {e}");
                 }
             });
-            // Se cierra sola cuando el banco cierra su extremo de la tubería.
-            std::thread::spawn(|| {
-                let mut line = String::new();
-                while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {}
-                std::process::exit(0);
-            });
+            leave_with_the_bench();
             let resize_at = std::env::args().skip(2).find_map(|a| a.parse::<f64>().ok());
             let start = seconds();
             let mut resized = false;
@@ -161,8 +183,23 @@ mod stage {
         if (frame / 120).is_multiple_of(2) { a } else { b }
     }
 
-    /// Un tono de 1 kHz muy flojo mientras dura el destello.
-    fn beep() -> Result<()> {
+    /// Se cierra cuando el banco cierra su extremo de la tubería.
+    fn leave_with_the_bench() {
+        std::thread::spawn(|| {
+            let mut line = String::new();
+            while std::io::stdin().read_line(&mut line).is_ok_and(|n| n > 0) {}
+            std::process::exit(0);
+        });
+    }
+
+    /// Hace de otro programa: un tono continuo que casi no se oye.
+    pub fn sing(pitch: f64) -> Result<()> {
+        leave_with_the_bench();
+        play(pitch, |_| 0.002)
+    }
+
+    /// Un tono con el volumen que toque en cada instante.
+    fn play(pitch: f64, volume: impl Fn(f64) -> f32) -> Result<()> {
         unsafe {
             CoInitializeEx(None, COINIT_MULTITHREADED).ok()?;
             let all: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
@@ -185,7 +222,7 @@ mod stage {
             let rate = clock.GetFrequency()? as f64;
             let render: IAudioRenderClient = client.GetService()?;
             client.Start()?;
-            let (mut phase, mut written) = (0u32, 0u64);
+            let mut written = 0u64;
             loop {
                 let free = size - client.GetCurrentPadding()?;
                 // Cuándo saldrá por los altavoces la próxima muestra que se escriba.
@@ -193,14 +230,14 @@ mod stage {
                 clock.GetPosition(&mut played, Some(&mut at))?;
                 let ahead = written as f64 / 48_000.0 - played as f64 / rate;
                 let heard = at as f64 / 1e7 + ahead;
-                written += u64::from(free);
                 let data = render.GetBuffer(free)?.cast::<[f32; 2]>();
                 for i in 0..free {
-                    let on = (heard + f64::from(i) / 48_000.0).fract() < 0.1;
-                    phase = (phase + 1) % 48;
-                    let wave = (phase as f32 / 48.0 * std::f32::consts::TAU).sin();
-                    *data.add(i as usize) = [if on { wave * 0.01 } else { 0.0 }; 2];
+                    let turns = (written as f64 + f64::from(i)) / 48_000.0 * pitch;
+                    let wave = (turns.fract() * std::f64::consts::TAU).sin() as f32;
+                    let loud = volume(heard + f64::from(i) / 48_000.0);
+                    *data.add(i as usize) = [wave * loud; 2];
                 }
+                written += u64::from(free);
                 render.ReleaseBuffer(free, 0)?;
                 std::thread::sleep(std::time::Duration::from_millis(40));
             }
@@ -211,24 +248,41 @@ mod stage {
 #[cfg(windows)]
 mod bench {
     use std::collections::HashMap;
-    use std::io::{BufRead as _, BufReader};
+    use std::io::{BufRead as _, BufReader, Write as _};
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
     use std::sync::mpsc::{Receiver, channel};
     use std::time::{Duration, Instant};
 
     use anyhow::{Context as _, Result, bail, ensure};
-    use eklypse_core::profile::{Audio, Buffer, Capture, Codec, Method, Timing};
+    use eklypse_core::i18n::Lang;
+    use eklypse_core::profile::{AppSound, Audio, Buffer, Capture, Codec, Method, Timing};
     use eklypse_core::protocol::{Job, Order, Report, SavedClip};
-    use windows::Win32::Foundation::FILETIME;
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM, RECT};
     use windows::Win32::Media::MediaFoundation::*;
     use windows::Win32::System::ProcessStatus::*;
     use windows::Win32::System::Threading::*;
-    use windows::core::HSTRING;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
+    use windows::core::{BOOL, HSTRING, PWSTR};
 
     use super::stage::{BIT, BITS, FLASH_TOP};
 
+    /// Los tonos de `voces=si`, lejos entre sí y del pitido de la ventana.
+    const VOICES: [(&str, f64); 2] = [("banco-voz-1.exe", 700.0), ("banco-voz-2.exe", 1900.0)];
+
     struct Stage(Child);
+
+    /// Abre una copia del banco con otro nombre, que Windows ve como otro programa.
+    fn singer(folder: &Path, (name, pitch): (&str, f64)) -> Result<Stage> {
+        let copy = folder.join(name);
+        std::fs::create_dir_all(folder)?;
+        std::fs::copy(std::env::current_exe()?, &copy)?;
+        let mut command = Command::new(copy);
+        command.args(["tono", &pitch.to_string()]).stdin(Stdio::piped());
+        Ok(Stage(command.spawn()?))
+    }
 
     impl Drop for Stage {
         fn drop(&mut self) {
@@ -311,18 +365,27 @@ mod bench {
             path => PathBuf::from(path),
         };
 
-        let mut command = Command::new(std::env::current_exe()?);
-        command.arg("ventana").stdin(Stdio::piped()).stdout(Stdio::piped());
-        if get("cambio") == "si" {
-            command.arg(format!("{}", f64::from(seconds) / 2.0));
-        }
-        if get("metodo") == "ventana" {
-            command.arg("sola");
-        }
-        let mut stage = Stage(command.spawn()?);
-        let mut line = String::new();
-        BufReader::new(stage.0.stdout.take().context("sin salida")?).read_line(&mut line)?;
-        let window: u64 = line.trim().parse()?;
+        let borrowed = options.get("juego").map(|name| find(name)).transpose()?;
+        let (stage, window, pid) = if let Some((window, pid)) = borrowed {
+            (None, window, pid)
+        } else {
+            let mut command = Command::new(std::env::current_exe()?);
+            command.arg("ventana").stdin(Stdio::piped()).stdout(Stdio::piped());
+            if get("cambio") == "si" {
+                command.arg(format!("{}", f64::from(seconds) / 2.0));
+            }
+            if get("metodo") == "ventana" {
+                command.arg("sola");
+            }
+            if get("oculta") == "si" {
+                command.arg("oculta");
+            }
+            let mut stage = Stage(command.spawn()?);
+            let mut line = String::new();
+            BufReader::new(stage.0.stdout.take().context("sin salida")?).read_line(&mut line)?;
+            let pid = stage.0.id();
+            (Some(stage), line.trim().parse()?, pid)
+        };
 
         let capture = Capture {
             seconds,
@@ -337,14 +400,31 @@ mod bench {
             buffer: if get("disco") == "si" { Buffer::Disk } else { Buffer::Memory },
             ..Capture::default()
         };
-        let job = Job {
+        let voices = get("voces") == "si";
+        let mut apps: Vec<AppSound> = get("programas")
+            .split(',')
+            .filter(|name| !name.is_empty())
+            .map(|name| AppSound::new(name, ""))
+            .collect();
+        let mut singers = Vec::new();
+        if voices {
+            apps.extend(VOICES.map(|(name, _)| AppSound::new(name, "")));
+            singers.push(singer(&folder, VOICES[0])?);
+        }
+        let mut job = Job {
             window,
-            pid: stage.0.id(),
+            pid,
             game_id: "banco".into(),
             game: "Banco de pruebas".into(),
             profile: "Principal".into(),
+            lang: Lang::Es,
             capture,
-            audio: Audio::default(),
+            audio: Audio {
+                mic: get("micro") == "si",
+                separate: voices || get("pistas") == "si",
+                apps,
+                ..Audio::default()
+            },
             folder: folder.clone(),
             template: "{game} {profile}".into(),
             cache: folder.join("cache"),
@@ -358,7 +438,7 @@ mod bench {
             });
         });
         let begin = Instant::now();
-        orders.send(Order::Start(Box::new(job)))?;
+        orders.send(Order::Start(Box::new(job.clone())))?;
         let info = wait(&reports, 15, |r| match r {
             Report::Live(info) => Some(info.clone()),
             _ => None,
@@ -376,7 +456,20 @@ mod bench {
         std::thread::sleep(Duration::from_secs(1));
         orders.send(Order::Record(true))?;
         let (cpu0, t0) = (cpu(), Instant::now());
-        std::thread::sleep(Duration::from_secs(u64::from(seconds) + 1));
+        if voices {
+            // El segundo se abre con la captura en marcha y a los tres cuartos se
+            // apaga el primero y se le dobla el volumen a ese.
+            let part = Duration::from_secs(1 + u64::from(seconds)) / 4;
+            singers.push(singer(&folder, VOICES[1])?);
+            std::thread::sleep(part * 3);
+            let apps = &mut job.audio.apps;
+            let last = apps.len() - 1;
+            (apps[last - 1].on, apps[last].volume) = (false, 2.0);
+            orders.send(Order::Start(Box::new(job)))?;
+            std::thread::sleep(part);
+        } else {
+            std::thread::sleep(Duration::from_secs(u64::from(seconds) + 1));
+        }
         let used = (cpu() - cpu0).as_secs_f64() / t0.elapsed().as_secs_f64();
         let (resident, private) = memory();
         println!(
@@ -420,20 +513,89 @@ mod bench {
         let recording = wait(&reports, 10, saved(true))?;
         orders.send(Order::Stop)?;
         engine.join().ok().context("el grabador ha fallado")?;
-        drop(stage);
+        drop((stage, singers));
 
         unsafe { MFStartup(MF_VERSION, MFSTARTUP_LITE)? };
         if info.codec == Codec::Hevc {
             println!("{}", inspect(&clip.path)?);
         }
-        let result = check("clip", &clip, fps, variable)
-            .and_then(|()| check("grabación", &recording, fps, variable));
+        // De un juego de verdad no se sabe qué debería verse.
+        let result = if borrowed.is_some() {
+            Ok(())
+        } else {
+            check("clip", &clip, fps, variable)
+                .and_then(|()| check("grabación", &recording, fps, variable))
+        };
+        if borrowed.is_some() {
+            println!("{}", rhythm(&clip.path, fps)?);
+        }
+        let heard = tracks(&clip.path)?;
+        for (name, track) in &heard {
+            println!("pista «{name}»: {track}");
+        }
+        let result = result.and_then(|()| if voices { chosen(&heard) } else { Ok(()) });
         if get("conservar") == "si" {
             println!("archivos en {}", folder.display());
         } else {
             let _ = std::fs::remove_dir_all(&folder);
         }
         result
+    }
+
+    /// La ventana más grande de un programa abierto.
+    fn find(name: &str) -> Result<(u64, u32)> {
+        struct Search<'a> {
+            name: &'a str,
+            best: (i32, u64, u32),
+        }
+        extern "system" fn each(window: HWND, data: LPARAM) -> BOOL {
+            // SAFETY: `data` apunta a la búsqueda, que vive durante la llamada.
+            unsafe {
+                let search = &mut *(data.0 as *mut Search<'_>);
+                let (mut pid, mut area) = (0, RECT::default());
+                GetWindowThreadProcessId(window, Some(&mut pid));
+                let _ = GetClientRect(window, &mut area);
+                let size = area.right * area.bottom;
+                if IsWindowVisible(window).as_bool()
+                    && size > search.best.0
+                    && let Ok(process) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid)
+                {
+                    let (mut path, mut len) = ([0u16; 1024], 1024);
+                    let path_ptr = PWSTR(path.as_mut_ptr());
+                    let _ =
+                        QueryFullProcessImageNameW(process, PROCESS_NAME_WIN32, path_ptr, &mut len);
+                    let _ = CloseHandle(process);
+                    let path = String::from_utf16_lossy(&path[..len as usize]);
+                    if Path::new(&path)
+                        .file_name()
+                        .is_some_and(|n| n.eq_ignore_ascii_case(search.name))
+                    {
+                        search.best = (size, window.0 as u64, pid);
+                    }
+                }
+            }
+            true.into()
+        }
+        let mut search = Search { name, best: (0, 0, 0) };
+        // SAFETY: la función solo usa `search` mientras dura la llamada.
+        unsafe { EnumWindows(Some(each), LPARAM((&raw mut search) as isize))? };
+        ensure!(search.best.1 != 0, "{name} no está abierto");
+        Ok((search.best.1, search.best.2))
+    }
+
+    /// Cuánto dura cada imagen en el índice: con ritmo fijo, siempre lo mismo.
+    fn rhythm(path: &Path, fps: u32) -> Result<String> {
+        let movie = eklypse_mp4::Movie::read(&mut std::fs::File::open(path)?)?;
+        let track = movie.video().context("sin vídeo")?;
+        let mut lengths = std::collections::BTreeMap::new();
+        for s in &track.samples {
+            let slots = f64::from(s.duration) * f64::from(fps) / f64::from(track.timescale);
+            *lengths.entry((slots * 10.0).round() as i64).or_insert(0) += 1;
+        }
+        Ok(format!(
+            "índice: {} imágenes; duración en décimas (veces): {lengths:?}",
+            track.samples.len()
+        ))
     }
 
     /// Lo que dice el índice, por si Windows no sabe descodificar el formato.
@@ -518,25 +680,136 @@ mod bench {
         Ok(())
     }
 
+    /// Lo que se oye en una pista, por medios segundos.
+    struct Heard {
+        /// Volumen en decibelios.
+        level: Vec<f64>,
+        /// Fuerza de cada uno de los tonos de prueba.
+        tones: Vec<[f64; 2]>,
+    }
+
+    impl std::fmt::Display for Heard {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            let mut sorted = self.level.clone();
+            sorted.sort_by(f64::total_cmp);
+            let at =
+                |q: f64| sorted.get((sorted.len() as f64 * q) as usize).copied().unwrap_or(-120.0);
+            let time = self.level.len() as f64 / 2.0;
+            write!(
+                f,
+                "{time:.1} s, de {:.0} a {:.0} dB (lo normal, {:.0})",
+                at(0.0),
+                at(0.99),
+                at(0.5)
+            )
+        }
+    }
+
+    /// Mide todas las pistas de sonido. Solo números: ni se oye ni se guarda nada.
+    fn tracks(path: &Path) -> Result<Vec<(String, Heard)>> {
+        let data = std::fs::read(path)?;
+        let movie = eklypse_mp4::Movie::read(&mut std::io::Cursor::new(&data))?;
+        let mut out = Vec::new();
+        for (track, places) in std::iter::zip(movie.tracks, movie.offsets) {
+            if track.size.0 != 0 {
+                continue;
+            }
+            // Cada una en un archivo aparte: Windows las numera a su manera.
+            let alone = path.with_extension("pista.mp4");
+            let mut file = std::fs::File::create(&alone)?;
+            let (sizes, name) = (track.samples.clone(), track.name.clone());
+            eklypse_mp4::write(&mut file, &[track], &Default::default(), |file, _, i| {
+                let at = places[i] as usize;
+                file.write_all(&data[at..at + sizes[i].size as usize])
+            })?;
+            drop(file);
+            let mut sound: Vec<f64> = Vec::new();
+            each(&reader(&alone, Some(0))?, |_, data| {
+                let left = data.as_chunks::<8>().0.iter();
+                sound.extend(left.map(|s| f64::from(f32::from_le_bytes([s[0], s[1], s[2], s[3]]))));
+                Ok(())
+            })?;
+            let _ = std::fs::remove_file(alone);
+            let mut heard = Heard { level: Vec::new(), tones: Vec::new() };
+            for half in sound.as_chunks::<24_000>().0 {
+                let energy = half.iter().map(|s| s * s).sum::<f64>() / half.len() as f64;
+                heard.level.push(10.0 * energy.max(1e-12).log10());
+                // Por trozos cortos: al ajustar los relojes el tono se desvía un pelo
+                // y en uno largo se anularía a sí mismo.
+                let parts = half.as_chunks::<2_400>().0;
+                heard.tones.push(VOICES.map(|(_, pitch)| {
+                    let strength = |part: &[f64; 2_400]| {
+                        let turn = |n: usize| n as f64 / 48_000.0 * pitch * std::f64::consts::TAU;
+                        let sum = |wave: fn(f64) -> f64| -> f64 {
+                            part.iter().enumerate().map(|(n, s)| s * wave(turn(n))).sum()
+                        };
+                        2.0 * sum(f64::sin).hypot(sum(f64::cos)) / part.len() as f64
+                    };
+                    parts.iter().map(strength).sum::<f64>() / parts.len() as f64
+                }));
+            }
+            out.push((name, heard));
+        }
+        Ok(out)
+    }
+
+    /// Comprueba que cada tono está donde toca, desde que toca y hasta que toca.
+    fn chosen(tracks: &[(String, Heard)]) -> Result<()> {
+        let find = |i: usize| {
+            let name = VOICES[i].0.trim_end_matches(".exe");
+            tracks.iter().find(|t| t.0 == name).map(|t| &t.1).context("falta la pista de una voz")
+        };
+        let (first, second) = (find(0)?, find(1)?);
+        // Emiten a 0,002, pero los efectos de sonido de Windows pueden subirlo.
+        let on = |tone: f64| tone > 0.0012;
+        let show = |heard: &Heard, i: usize| -> String {
+            heard.tones.iter().map(|t| format!("{:.1} ", t[i] * 1e3)).collect()
+        };
+        println!("  voz 1: {}\n  voz 2: {}", show(first, 0), show(second, 1));
+        let (n, m) = (first.tones.len(), second.tones.len());
+        ensure!(n == m && n > 8, "las pistas no duran lo mismo");
+        ensure!(on(first.tones[1][0]), "la primera voz no se oye al empezar");
+        ensure!(!on(first.tones[n - 2][0]), "la primera voz se sigue oyendo apagada");
+        ensure!(on(second.tones[n - 2][1]), "la segunda voz no aparece al abrirse");
+        let start = second.tones.iter().position(|t| on(t[1])).unwrap_or_default() + 1;
+        let louder = second.tones[n - 2][1] / second.tones[start][1];
+        ensure!((1.8..2.2).contains(&louder), "la segunda voz sube {louder:.2} veces, no el doble");
+        ensure!(
+            first.tones.iter().all(|t| !on(t[1])) && second.tones.iter().all(|t| !on(t[0])),
+            "una voz se cuela en la pista de la otra"
+        );
+        // Cada una cambia una sola vez: la primera calla y la segunda aparece. La
+        // pausa del final no puede dejarlas mudas.
+        let turns = |heard: &Heard, i: usize| {
+            heard.tones.windows(2).filter(|w| on(w[0][i]) != on(w[1][i])).count()
+        };
+        ensure!(turns(first, 0) == 1, "la primera voz llega cortada");
+        ensure!(turns(second, 1) == 1, "la segunda voz llega cortada");
+        Ok(())
+    }
+
     struct Frame {
         time: i64,
         number: u32,
         flash: bool,
     }
 
-    fn reader(path: &Path, video: bool) -> Result<(IMFSourceReader, u32)> {
+    /// Lee el vídeo o una de las pistas de sonido.
+    fn reader(path: &Path, sound: Option<usize>) -> Result<(IMFSourceReader, u32)> {
+        let video = sound.is_none();
         unsafe {
             let mut options = None;
             MFCreateAttributes(&mut options, 1)?;
             let options = options.context("sin atributos")?;
             options.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
             let reader = MFCreateSourceReaderFromURL(&HSTRING::from(path), &options)?;
-            let stream = if video {
-                MF_SOURCE_READER_FIRST_VIDEO_STREAM
-            } else {
-                MF_SOURCE_READER_FIRST_AUDIO_STREAM
-            }
-            .0 as u32;
+            let wanted = if video { MFMediaType_Video } else { MFMediaType_Audio };
+            let stream = (0..)
+                .map_while(|i| Some((i, reader.GetNativeMediaType(i, 0).ok()?)))
+                .filter(|(_, kind)| kind.GetGUID(&MF_MT_MAJOR_TYPE).is_ok_and(|k| k == wanted))
+                .nth(sound.unwrap_or_default())
+                .context("falta una pista")?
+                .0;
             reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
             reader.SetStreamSelection(stream, true)?;
             let kind = MFCreateMediaType()?;
@@ -583,7 +856,7 @@ mod bench {
     }
 
     fn video(path: &Path) -> Result<Vec<Frame>> {
-        let source = reader(path, true)?;
+        let source = reader(path, None)?;
         let kind = unsafe { source.0.GetCurrentMediaType(source.1)? };
         let size = unsafe { kind.GetUINT64(&MF_MT_FRAME_SIZE)? };
         let (width, height) = ((size >> 32) as usize, size as u32 as usize);
@@ -611,7 +884,7 @@ mod bench {
     fn audio(path: &Path) -> Result<Vec<(i64, bool)>> {
         let mut out = Vec::new();
         let mut quiet = 100;
-        each(&reader(path, false)?, |time, data| {
+        each(&reader(path, Some(0))?, |time, data| {
             for (i, block) in data.as_chunks::<{ 96 * 8 }>().0.iter().enumerate() {
                 let peak = block
                     .as_chunks::<4>()
@@ -620,7 +893,7 @@ mod bench {
                     .map(|s| f32::from_le_bytes([s[0], s[1], s[2], s[3]]).abs())
                     .fold(0f32, f32::max);
                 // Con histéresis: el tono cruza por cero.
-                quiet = if peak > 0.004 { 0 } else { quiet + 1 };
+                quiet = if peak > 0.0008 { 0 } else { quiet + 1 };
                 out.push((time + i as i64 * 20_000, quiet < 10));
             }
             Ok(())

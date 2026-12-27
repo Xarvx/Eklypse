@@ -134,9 +134,21 @@ fn to_movie(value: u64, scale: u32) -> u64 {
     (u128::from(value) * u128::from(MOVIE_SCALE) / u128::from(scale.max(1))) as u64
 }
 
+/// Con varias pistas de sonido, cuál hay que repetir al final del índice.
+///
+/// Casi todos los reproductores hacen sonar la primera; el de Windows, la última,
+/// digan lo que digan sus marcas. Repetida, suena la misma en todos. Los datos no
+/// se copian: las dos apuntan al mismo sitio.
+fn doubled(tracks: &[Track]) -> Option<usize> {
+    let mut sounds = tracks.iter().enumerate().filter(|(_, t)| t.kind == Kind::Audio);
+    let first = sounds.next()?.0;
+    sounds.next().map(|_| first)
+}
+
 fn moov(tracks: &[Track], chunks: &[Chunk], wide: bool, tags: &Tags) -> Buf {
     let mut out = Buf::default();
     let shown = |t: &Track| to_movie(t.shown() + t.delay, t.timescale);
+    let order: Vec<usize> = (0..tracks.len()).chain(doubled(tracks)).collect();
     nested(&mut out, b"moov", |b| {
         full(b, b"mvhd", 1, 0, |b| {
             b.u64(0);
@@ -148,10 +160,19 @@ fn moov(tracks: &[Track], chunks: &[Chunk], wide: bool, tags: &Tags) -> Buf {
             b.bytes(&[0; 10]);
             matrix(b);
             b.bytes(&[0; 24]);
-            b.u32(tracks.len() as u32 + 1);
+            b.u32(order.len() as u32 + 1);
         });
-        for (i, track) in tracks.iter().enumerate() {
-            trak(b, i, track, tracks, chunks, wide, shown(track));
+        for (id, i) in order.into_iter().enumerate() {
+            let other = tracks[..i].iter().any(|t| t.kind == tracks[i].kind);
+            // Solo la primera pista de cada tipo está activa: el resto se elige en
+            // el reproductor o en el editor. La repetida no se ofrece.
+            let flags = match (id == i, other) {
+                (true, false) => 7,
+                (true, true) => 6,
+                _ => 0,
+            };
+            let head = Head { id: id as u32 + 1, flags, shown: shown(&tracks[i]) };
+            trak(b, head, i, &tracks[i], chunks, wide);
         }
         udta(b, tags);
     });
@@ -164,26 +185,23 @@ fn matrix(b: &mut Buf) {
     }
 }
 
-fn trak(
-    b: &mut Buf,
-    index: usize,
-    track: &Track,
-    all: &[Track],
-    chunks: &[Chunk],
-    wide: bool,
+struct Head {
+    id: u32,
+    /// 1 si está activa, más 2 y 4 si forma parte de la película.
+    flags: u32,
+    /// Duración, en la escala de la película.
     shown: u64,
-) {
+}
+
+fn trak(b: &mut Buf, head: Head, index: usize, track: &Track, chunks: &[Chunk], wide: bool) {
     let video = track.kind == Kind::Video;
-    // Solo la primera pista de cada tipo está activa: el resto se elige en el
-    // reproductor o en el editor.
-    let main = !all[..index].iter().any(|t| t.kind == track.kind);
     nested(b, b"trak", |b| {
-        full(b, b"tkhd", 1, if main { 7 } else { 6 }, |b| {
+        full(b, b"tkhd", 1, head.flags, |b| {
             b.u64(0);
             b.u64(0);
-            b.u32(index as u32 + 1);
+            b.u32(head.id);
             b.u32(0);
-            b.u64(shown);
+            b.u64(head.shown);
             b.bytes(&[0; 8]);
             b.u16(0);
             b.u16(if video { 0 } else { 1 });

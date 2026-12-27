@@ -17,6 +17,7 @@ use crate::icons::{self, Icon};
 use crate::pages::{clips, credits, editor, games, home, profiles, settings};
 use crate::shelf::{Picture, Shelf};
 use crate::skin::{Atmosphere, Once, Skin, body, mix, settle, strong};
+use crate::sounds::Sounds;
 use crate::widgets::{self, Tone};
 use crate::{Demo, Link, Options, demo, dial, sys};
 
@@ -61,7 +62,7 @@ pub struct App {
     pub games: games::State,
     pub profiles: profiles::State,
     pub settings: settings::State,
-    pub microphones: fn() -> Vec<(String, String)>,
+    pub sounds: Sounds,
     link: Link,
     locale: String,
     loaded: bool,
@@ -92,7 +93,7 @@ impl App {
             games: games::State::default(),
             profiles: profiles::State::default(),
             settings: settings::State::default(),
-            microphones: options.microphones,
+            sounds: Sounds::new(if options.demo.is_some() { demo::SOUND } else { options.sound }),
             link,
             locale: options.demo.as_ref().and_then(|d| d.locale.clone()).unwrap_or(options.locale),
             loaded: false,
@@ -285,6 +286,11 @@ impl eframe::App for App {
             self.shelf.rescan();
             self.system_accent = sys::accent();
             self.air.system = sys::animations();
+        }
+        // El micrófono no se queda abierto al irse a otra parte.
+        let testing = self.page == Page::Settings && self.settings.tab == settings::Tab::Sound;
+        if !testing || self.editor.is_some() {
+            self.sounds.test = None;
         }
         let profile = self.profile();
         let (look, motion) = (profile.look.clone(), profile.motion.clone());

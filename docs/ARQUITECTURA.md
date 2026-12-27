@@ -42,11 +42,22 @@ No se inyecta código ni se lee memoria ajena.
 1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas.
 2. **Color.** El procesador de vídeo de D3D11 escala y pasa a NV12 dentro de la GPU.
 3. **Compresión.** El codificador por hardware de Media Foundation, en la GPU a la que está conectada la pantalla. En un portátil híbrido trabaja la integrada y la del juego queda libre.
-4. **Sonido.** WASAPI, solo del proceso del juego. El micrófono puede ir en otra pista.
+4. **Sonido.** WASAPI. El juego, el micrófono y cada programa elegido se escuchan por separado, se colocan en el instante en que sonaron y se mezclan por tandas de 80 ms. Lo que se oye puede cambiar a mitad de partida sin perder lo grabado.
 5. **Búfer.** Paquetes ya comprimidos en bloques de 1 MiB que se reutilizan. Si la duración elegida pide demasiada memoria, va a un archivo temporal.
 6. **Guardar.** Un MP4 propio, sin recodificar y con el índice delante, para que se pueda ver mientras se sube.
 
-Un solo hilo mueve el vídeo y despierta una vez por fotograma del clip, aunque el juego vaya a 240.
+Un solo hilo mueve el vídeo. Aprende el ritmo del juego para despertar justo después de cada imagen y mirar lo menos posible. Eso lo decide `recorder/src/cadence.rs`, que no llama al sistema y se puede probar.
+
+### Qué se escucha de cada programa
+
+Muchos se reparten en varios procesos y el que suena no es el que se ve. Windows deja escuchar un proceso con todo lo que cuelga de él, así que se busca el que está arriba del todo. Si ese programa ha abierto el juego, como hacen las tiendas, se escuchan solo sus procesos que suenan: con él entero, el juego se oiría dos veces.
+
+### Lo que Windows no cuenta
+
+- `AcquireNextFrame` bloquea la GPU para todo el proceso mientras espera. Si se le deja esperar, el codificador se queda sin sitio y el clip va a tirones. Se llama sin espera y se duerme fuera.
+- Del sonido de un proceso se guardan 30 ms, se pida lo que se pida. Hay que leerlo cada 15.
+- Parar dos veces seguidas ese sonido lo deja mudo para siempre, sin dar error.
+- Con varias pistas de sonido, el reproductor de Windows hace sonar la última y los demás la primera. La mezcla va en las dos puntas del índice, sin copiar los datos.
 
 ## Aviso sobre el juego
 

@@ -11,6 +11,7 @@ mod pages;
 mod player;
 mod shelf;
 mod skin;
+mod sounds;
 mod strip;
 mod sys;
 mod widgets;
@@ -25,13 +26,14 @@ use eklypse_core::paths::Paths;
 use eklypse_core::protocol::{Event, Request, receive, send};
 use eklypse_core::raster::{Mark, mark};
 
+pub use sounds::{Activity, Ear, Microphone, Program, Sound};
+
 /// Lo que la ventana necesita saber al arrancar.
 pub struct Options {
     pub paths: Paths,
     /// Idioma del sistema, como `es-ES`.
     pub locale: String,
-    /// Identificador y nombre de cada micrófono.
-    pub microphones: fn() -> Vec<(String, String)>,
+    pub sound: Sound,
     pub demo: Option<Demo>,
 }
 
@@ -85,15 +87,21 @@ impl Link {
 pub fn run(options: Options) -> Result<(), String> {
     let icon = IconData { rgba: mark(64, Mark::default()).to_rgba(), width: 64, height: 64 };
     let size = options.demo.as_ref().and_then(|d| d.size).unwrap_or((1120.0, 740.0));
+    let mut viewport = ViewportBuilder::default()
+        .with_title("Eklypse")
+        .with_app_id("eklypse")
+        .with_icon(icon)
+        .with_decorations(false)
+        .with_inner_size(vec2(size.0, size.1))
+        .with_min_inner_size(vec2(900.0, 600.0));
+    // Las capturas se hacen fuera de la pantalla, sin molestar a nadie.
+    let hidden = options.demo.as_ref().is_some_and(|d| d.shot.is_some());
+    if hidden {
+        viewport = viewport.with_position([-9000.0, 0.0]).with_active(false).with_taskbar(false);
+    }
     let native = eframe::NativeOptions {
-        viewport: ViewportBuilder::default()
-            .with_title("Eklypse")
-            .with_app_id("eklypse")
-            .with_icon(icon)
-            .with_decorations(false)
-            .with_inner_size(vec2(size.0, size.1))
-            .with_min_inner_size(vec2(900.0, 600.0)),
-        centered: true,
+        viewport,
+        centered: !hidden,
         dithering: true,
         ..Default::default()
     };

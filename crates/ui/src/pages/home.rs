@@ -1,14 +1,16 @@
 //! Inicio: el eclipse en marcha y lo último que se ha guardado.
 
-use egui::{Align2, Color32, Rect, Sense, Ui, UiBuilder, pos2, vec2};
+use egui::{Align2, Color32, Popup, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use eklypse_core::clip::{decimal, duration, size};
 use eklypse_core::i18n::{Lang, T};
-use eklypse_core::profile::MotionKind;
+use eklypse_core::profile::{AppSound, GameAudio, MotionKind};
 use eklypse_core::protocol::{Phase, Request, Status};
 
 use crate::app::{App, Page};
 use crate::dial::{Dial, Ray, unroll};
+use crate::icons::Icon;
 use crate::pages::clips::{self, card, card_height};
+use crate::pages::settings::Tab;
 use crate::shelf::Picture;
 use crate::skin::{Once, Skin, body, display, mix, smooth, strong};
 use crate::widgets::{self, Tone, button, button_with, text};
@@ -49,6 +51,8 @@ pub struct State {
     flight: Option<(Once, Vec<Ray>, f32)>,
     /// Lo que se dibujó en el último fotograma, por si hay que echarlo a volar.
     rays: Vec<Ray>,
+    /// Qué volver a oír al encender el juego: solo él o todo el equipo.
+    unmuted: GameAudio,
 }
 
 impl Default for State {
@@ -59,6 +63,7 @@ impl Default for State {
             bloom: Glide::at(0.0),
             flight: None,
             rays: Vec::new(),
+            unmuted: GameAudio::Game,
         }
     }
 }
@@ -201,7 +206,7 @@ fn eclipse(app: &mut App, ui: &mut Ui, stage: Rect) {
 
     let left = center.x + sun * 1.46 + 46.0;
     let column = Rect::from_min_max(pos2(left, stage.top()), stage.max);
-    let height = 250.0;
+    let height = 290.0;
     let top = column.center().y - height / 2.0;
     let mut ui = ui.new_child(
         UiBuilder::new()
@@ -236,6 +241,8 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
         if button(ui, T::HomeAddGame.s(), Tone::Plain).clicked() {
             app.go(&ui.ctx().clone(), Page::Games);
         }
+        ui.add_space(12.0);
+        heard(app, ui, skin);
         return;
     };
 
@@ -276,6 +283,8 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
         });
     });
     ui.add_space(12.0);
+    heard(app, ui, skin);
+    ui.add_space(6.0);
     if let Some(seconds) = status.buffer.recording {
         ui.horizontal(|ui| {
             let (dot, _) = ui.allocate_exact_size(vec2(10.0, 18.0), Sense::hover());
@@ -299,5 +308,73 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
             let lost = decimal(f64::from(status.buffer.dropped), 0, lang);
             text(ui, &T::VideoDropped.with(&[&lost]), body(13.5), skin.danger);
         }
+    }
+}
+
+/// Lo que se oye en los clips, a mano para cambiarlo sin salir de aquí.
+fn heard(app: &mut App, ui: &mut Ui, skin: &Skin) {
+    /// Más no caben con holgura; el resto está en el menú.
+    const SHOWN: usize = 4;
+    let ctx = ui.ctx().clone();
+    let before = app.profile().clone();
+    let mut profile = before.clone();
+    let audio = &mut profile.audio;
+    let tips = [T::HomeHeardOn.s(), T::HomeHeardOff.s()];
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+        let label = ui.painter().layout_no_wrap(T::HomeHeard.s().into(), body(14.5), skin.dim);
+        let place = vec2(label.size().x + 6.0, widgets::HEIGHT);
+        let (place, _) = ui.allocate_exact_size(place, Sense::hover());
+        let at = pos2(place.left(), place.center().y - label.size().y / 2.0);
+        ui.painter().galley(at, label, skin.dim);
+
+        let whole = audio.game == GameAudio::System;
+        let name = if whole { T::HomeHeardAll } else { T::HomeHeardGame };
+        let mut on = audio.game != GameAudio::Off;
+        if widgets::sun(ui, name.s(), &mut on, tips) {
+            if on {
+                audio.game = app.home.unmuted;
+            } else {
+                app.home.unmuted = std::mem::replace(&mut audio.game, GameAudio::Off);
+            }
+        }
+        widgets::sun(ui, T::HomeHeardMic.s(), &mut audio.mic, tips);
+        if whole {
+            // Los programas ya van dentro.
+            return;
+        }
+        for sound in audio.apps.iter_mut().take(SHOWN) {
+            ui.push_id(&sound.exe, |ui| widgets::sun(ui, &sound.name, &mut sound.on, tips));
+        }
+        let more = widgets::icon_button(ui, Icon::Plus, T::HomeHeardAdd.s());
+        Popup::menu(&more).width(250.0).frame(widgets::menu_frame(skin)).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            app.sounds.watch(&ctx, app.model.status.pid);
+            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for sound in audio.apps.iter_mut().skip(SHOWN) {
+                    if widgets::entry(ui, &sound.name, sound.on).clicked() {
+                        sound.on = !sound.on;
+                        ui.close();
+                    }
+                }
+                for program in app.sounds.programs() {
+                    if !audio.apps.iter().any(|s| s.exe == program.exe)
+                        && widgets::entry(ui, &program.name, false).clicked()
+                    {
+                        audio.apps.push(AppSound::new(&program.exe, &program.name));
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            if widgets::entry(ui, T::HomeHeardMore.s(), false).clicked() {
+                app.settings.tab = Tab::Sound;
+                app.go(&ctx, Page::Settings);
+                ui.close();
+            }
+        });
+    });
+    if profile != before {
+        app.put_profile(&ctx, profile);
     }
 }

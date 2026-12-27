@@ -21,3 +21,18 @@ pub use stores::scan;
 
 #[cfg(windows)]
 pub use win::process::{foreground, sighting};
+
+/// Nombre de un programa para enseñarlo: el que él mismo dice o, si calla, el de
+/// su archivo.
+pub fn program_name(exe: &std::path::Path) -> String {
+    #[cfg(windows)]
+    let own = win::process::known_as(exe);
+    #[cfg(not(windows))]
+    let own = None::<String>;
+    let own = own.unwrap_or_default().replace(['®', '™'], "");
+    let name = own.split_whitespace().collect::<Vec<_>>().join(" ");
+    if !name.is_empty() {
+        return name;
+    }
+    exe.file_stem().unwrap_or_default().to_string_lossy().into_owned()
+}

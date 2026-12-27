@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
 use crate::game::Game;
-use crate::i18n::T;
+use crate::i18n::{Lang, T};
 use crate::profile::{Audio, Capture, Codec, Profile};
 use crate::settings::Settings;
 
@@ -78,6 +78,8 @@ pub enum Phase {
 pub struct Status {
     pub phase: Phase,
     pub game: Option<Game>,
+    /// Proceso del juego, 0 si no hay.
+    pub pid: u32,
     /// Duración pedida para los clips.
     pub capacity: u32,
     pub buffer: BufferStatus,
@@ -121,6 +123,8 @@ pub enum Problem {
     FolderUnavailable,
     NothingToSave,
     HotkeyTaken,
+    /// Windows tiene cerrado el micrófono a las aplicaciones de escritorio.
+    MicDenied,
     NotSupported,
     Unexpected,
 }
@@ -135,6 +139,7 @@ impl Problem {
             Self::FolderUnavailable => (T::ProblemFolder, T::ProblemFolderHint),
             Self::NothingToSave => (T::ProblemNothing, T::ProblemNothingHint),
             Self::HotkeyTaken => (T::ProblemHotkey, T::ProblemHotkeyHint),
+            Self::MicDenied => (T::ProblemMic, T::ProblemMicHint),
             Self::NotSupported => (T::ProblemSupport, T::ProblemSupportHint),
             Self::Unexpected => (T::ProblemUnexpected, T::ProblemUnexpectedHint),
         };
@@ -183,6 +188,8 @@ pub struct Job {
     pub game_id: String,
     pub game: String,
     pub profile: String,
+    /// Idioma de lo que se escribe en el archivo.
+    pub lang: Lang,
     pub capture: Capture,
     pub audio: Audio,
     pub folder: PathBuf,

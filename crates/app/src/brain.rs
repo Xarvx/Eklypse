@@ -12,7 +12,7 @@ use eklypse_core::clip;
 use eklypse_core::color::Rgb;
 use eklypse_core::game::{Game, Origin};
 use eklypse_core::hotkey::Hotkey;
-use eklypse_core::i18n::T;
+use eklypse_core::i18n::{Lang, T};
 use eklypse_core::palette::CoverColors;
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{Alerts, Hotkeys, Motion, Profile};
@@ -392,6 +392,7 @@ impl Brain {
             game_id: session.game.id.clone(),
             game: session.game.name.clone(),
             profile: profile.name.clone(),
+            lang: Lang::current(),
             capture,
             audio: profile.audio.clone(),
             folder: clip::folder_for(&root, profile.storage.by_game, &session.game.name),
@@ -783,6 +784,7 @@ impl Brain {
         Status {
             phase: s.phase,
             game: Some(s.game.clone()),
+            pid: s.pid,
             capacity: self.seconds(),
             buffer: s.buffer.clone(),
             video: s.video.clone(),

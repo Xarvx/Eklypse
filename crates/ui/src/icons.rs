@@ -14,6 +14,7 @@ pub enum Icon {
     Back,
     Down,
     Check,
+    Plus,
     Minimize,
     Maximize,
     Restore,
@@ -75,6 +76,10 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Back => line(&[(9.8, 3.4), (5.2, 8.0), (9.8, 12.6)]),
         Icon::Down => line(&[(4.2, 6.4), (8.0, 10.2), (11.8, 6.4)]),
         Icon::Check => line(&[(3.2, 8.4), (6.6, 11.8), (12.8, 4.6)]),
+        Icon::Plus => {
+            line(&[(8.0, 3.2), (8.0, 12.8)]);
+            line(&[(3.2, 8.0), (12.8, 8.0)]);
+        }
         Icon::Minimize => line(&[(3.4, 8.5), (12.6, 8.5)]),
         Icon::Maximize => closed(&[(3.8, 3.8), (12.2, 3.8), (12.2, 12.2), (3.8, 12.2)]),
         Icon::Restore => {

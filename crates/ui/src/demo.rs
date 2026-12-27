@@ -10,7 +10,7 @@ use std::time::Duration;
 use chrono::Local;
 use egui::{ColorImage, Context, ViewportCommand};
 use eklypse_core::game::Origin;
-use eklypse_core::profile::{Codec, ColorSource, Emblem};
+use eklypse_core::profile::{AppSound, Codec, ColorSource, Emblem};
 use eklypse_core::protocol::{
     BufferStatus, Event, Phase, Request, SavedClip, Snapshot, Status, VideoInfo,
 };
@@ -22,7 +22,38 @@ use crate::app::App;
 use crate::pages::editor::Editor;
 use crate::pages::settings::Tab;
 use crate::shelf::{Clip, Picture};
+use crate::sounds::{Activity, Microphone, Program, Sound};
 use crate::{Demo, Link};
+
+/// Micrófonos y programas que tampoco existen.
+pub const SOUND: Sound = Sound {
+    microphones: || {
+        let names = ["Micrófono de mesa", "Micrófono de los auriculares"];
+        let wireless = [false, true];
+        std::iter::zip(names, wireless)
+            .map(|(name, wireless)| Microphone { id: name.into(), name: name.into(), wireless })
+            .collect()
+    },
+    programs: |_| {
+        [
+            ("tertulia.exe", "Tertulia", Activity::Playing),
+            ("gramola.exe", "Gramola", Activity::Playing),
+            ("cuaderno.exe", "Cuaderno", Activity::Open),
+            ("pizarra.exe", "Pizarra", Activity::Open),
+        ]
+        .map(|(exe, name, activity)| Program { exe: exe.into(), name: name.into(), activity })
+        .into()
+    },
+    ear: |_| {
+        let start = std::time::Instant::now();
+        // Alguien que habla a ratos.
+        Box::new(move || {
+            let t = start.elapsed().as_secs_f32();
+            let word = (t * 9.0).sin().abs() * (t * 1.3).sin().max(0.0);
+            (t < 30.0).then_some(0.001 + 0.22 * word)
+        })
+    },
+};
 
 /// Cielo arriba, cielo abajo, astro y suelo.
 struct World {
@@ -230,6 +261,7 @@ fn status(phase: Phase, seconds: usize, recording: Option<f32>) -> Status {
     Status {
         phase,
         game: Some(game(0)),
+        pid: 0,
         capacity: 30,
         buffer: BufferStatus {
             seconds: kept as f32,
@@ -256,6 +288,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
         Language::Auto.apply(locale);
     }
     let mut first = Profile::default();
+    first.audio.apps = vec![AppSound::new("tertulia.exe", "Tertulia")];
     match demo.look.as_deref() {
         Some("day") => first.look.base = Base::Day,
         Some("black") => first.look.base = Base::Black,

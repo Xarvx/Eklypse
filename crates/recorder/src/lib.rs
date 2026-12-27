@@ -4,6 +4,7 @@
 //! propio proceso, que solo existe mientras hay un juego abierto.
 
 mod cadence;
+mod mix;
 mod nal;
 mod ring;
 mod save;
@@ -12,7 +13,7 @@ mod save;
 mod win;
 
 #[cfg(windows)]
-pub use win::{Device, encoders, microphones, run};
+pub use win::{Device, Ear, Program, Sound, encoders, microphones, programs, run};
 
 #[cfg(not(windows))]
 mod other {

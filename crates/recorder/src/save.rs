@@ -315,6 +315,7 @@ fn write_pieces(
 
 #[cfg(test)]
 mod tests {
+    use eklypse_core::i18n::Lang;
     use eklypse_core::profile::{Audio, Capture};
     use eklypse_mp4::Movie;
 
@@ -337,6 +338,7 @@ mod tests {
             game_id: "known-prueba".into(),
             game: "Juego: de prueba".into(),
             profile: "Principal".into(),
+            lang: Lang::Es,
             capture: Capture::default(),
             audio: Audio::default(),
             folder,

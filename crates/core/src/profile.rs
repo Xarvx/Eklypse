@@ -292,9 +292,11 @@ pub struct Audio {
     /// Identificador del dispositivo; vacío es el predeterminado del sistema.
     pub mic_device: String,
     pub mic_volume: f32,
-    /// Una pista para el juego y otra para la voz, en lugar de mezclarlas.
+    /// Cada cosa en su pista, además de la primera, que las lleva todas juntas.
     pub separate: bool,
     pub kbps: u32,
+    /// Programas que se pueden oír además del juego.
+    pub apps: Vec<AppSound>,
 }
 
 impl Default for Audio {
@@ -302,35 +304,111 @@ impl Default for Audio {
         Self {
             game: GameAudio::Game,
             game_volume: 1.0,
-            mic: false,
+            mic: true,
             mic_device: String::new(),
             mic_volume: 1.0,
             separate: false,
             kbps: 160,
+            apps: Vec::new(),
         }
     }
+}
+
+/// Un programa que puede oírse en los clips, como el de las llamadas.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSound {
+    /// Su ejecutable, en minúsculas. Sin la ruta, que cambia al actualizarse.
+    pub exe: String,
+    pub name: String,
+    pub on: bool,
+    pub volume: f32,
+}
+
+impl Default for AppSound {
+    fn default() -> Self {
+        Self { exe: String::new(), name: String::new(), on: true, volume: 1.0 }
+    }
+}
+
+impl AppSound {
+    pub fn new(exe: &str, name: &str) -> Self {
+        let mut app = Self { exe: exe.into(), name: name.into(), ..Self::default() };
+        app.sanitize();
+        app
+    }
+
+    fn sanitize(&mut self) {
+        let file = self.exe.rsplit(['/', '\\']).next().unwrap_or_default();
+        self.exe = file.trim().to_lowercase();
+        self.name = self.name.trim().chars().take(40).collect();
+        if self.name.is_empty() {
+            self.name = self.exe.trim_end_matches(".exe").to_owned();
+        }
+        self.volume = finite(self.volume, 1.0).clamp(0.0, 2.0);
+    }
+}
+
+/// Algo que se oye en los clips.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Voice {
+    /// El juego, o todo el equipo si se ha pedido así.
+    Game,
+    Mic,
+    /// El programa con este ejecutable.
+    App(String),
 }
 
 impl Audio {
     /// Los únicos caudales que acepta el codificador AAC de Windows.
     pub const KBPS: [u32; 4] = [96, 128, 160, 192];
+    /// Los micrófonos de los portátiles suelen quedarse cortos.
+    pub const MAX_MIC: f32 = 3.0;
+    /// Pistas de sonido de un archivo, contando la que las junta todas.
+    pub const MAX_TRACKS: usize = 7;
+    const MAX_APPS: usize = 24;
 
     fn sanitize(&mut self) {
         self.game_volume = finite(self.game_volume, 1.0).clamp(0.0, 2.0);
-        self.mic_volume = finite(self.mic_volume, 1.0).clamp(0.0, 2.0);
+        self.mic_volume = finite(self.mic_volume, 1.0).clamp(0.0, Self::MAX_MIC);
         self.kbps =
             *Self::KBPS.iter().min_by_key(|k| k.abs_diff(self.kbps)).unwrap_or(&Self::KBPS[2]);
+        self.apps.iter_mut().for_each(AppSound::sanitize);
+        let mut seen = Vec::new();
+        self.apps.retain(|app| {
+            let new = !app.exe.is_empty() && !seen.contains(&app.exe);
+            seen.push(app.exe.clone());
+            new
+        });
+        self.apps.truncate(Self::MAX_APPS);
+    }
+
+    /// Programas que hay que escuchar aparte. Con todo el equipo ya van dentro.
+    pub fn apps_on(&self) -> impl Iterator<Item = &AppSound> {
+        let apart = self.game != GameAudio::System;
+        self.apps.iter().filter(move |app| apart && app.on)
+    }
+
+    /// Todo lo que se oye, en el orden en que va en el archivo.
+    pub fn voices(&self) -> Vec<Voice> {
+        let game = (self.game != GameAudio::Off).then_some(Voice::Game);
+        let mic = self.mic.then_some(Voice::Mic);
+        let apps = self.apps_on().map(|app| Voice::App(app.exe.clone()));
+        game.into_iter().chain(mic).chain(apps).collect()
+    }
+
+    /// Pistas que tendrá el archivo. Por separado va una más, la primera, con
+    /// todo junto: casi ningún reproductor hace sonar las demás.
+    pub fn tracks(&self) -> usize {
+        match self.voices().len() {
+            n if n < 2 || !self.separate => n.min(1),
+            n => (n + 1).min(Self::MAX_TRACKS),
+        }
     }
 
     /// Caudal total contando las pistas que se van a grabar.
     pub fn total_kbps(&self) -> u32 {
-        let game = self.game != GameAudio::Off;
-        let tracks = match (game, self.mic) {
-            (false, false) => 0,
-            (true, true) if self.separate => 2,
-            _ => 1,
-        };
-        self.kbps * tracks
+        self.kbps * self.tracks() as u32
     }
 }
 
@@ -572,6 +650,48 @@ mod tests {
         assert_eq!(profile.motion.speed, 0.5);
         assert_eq!(profile.emblem.angle, 270.0);
         assert_eq!(profile.hotkeys.save, None);
+    }
+
+    #[test]
+    fn programas_que_se_oyen() {
+        let mut audio = Audio {
+            apps: vec![
+                AppSound::new(r"C:\Programas\Llamadas.EXE", "Llamadas"),
+                AppSound { on: false, ..AppSound::new("musica.exe", "") },
+                AppSound::new("llamadas.exe", "Repetido"),
+                AppSound::default(),
+            ],
+            ..Audio::default()
+        };
+        audio.sanitize();
+        let names: Vec<_> = audio.apps.iter().map(|a| (&*a.exe, &*a.name)).collect();
+        assert_eq!(names, [("llamadas.exe", "Llamadas"), ("musica.exe", "musica")]);
+        let calls = Voice::App("llamadas.exe".into());
+        assert_eq!(audio.voices(), [Voice::Game, Voice::Mic, calls.clone()]);
+        // Con todo el equipo, sus voces ya vienen con lo demás.
+        audio.game = GameAudio::System;
+        assert_eq!(audio.voices(), [Voice::Game, Voice::Mic]);
+        audio.game = GameAudio::Off;
+        assert_eq!(audio.voices(), [Voice::Mic, calls]);
+        let text = toml::to_string_pretty(&audio).unwrap();
+        assert_eq!(toml::from_str::<Audio>(&text).unwrap(), audio);
+    }
+
+    #[test]
+    fn pistas_de_sonido() {
+        let app = |i: usize| AppSound::new(&format!("{i}.exe"), "");
+        let mut audio = Audio { mic: false, ..Audio::default() };
+        assert_eq!((audio.tracks(), audio.total_kbps()), (1, 160));
+        audio.separate = true;
+        assert_eq!(audio.tracks(), 1, "una sola cosa no hace falta separarla");
+        audio.mic = true;
+        assert_eq!((audio.tracks(), audio.total_kbps()), (3, 480));
+        audio.apps = (0..10).map(app).collect();
+        assert_eq!(audio.tracks(), Audio::MAX_TRACKS);
+        audio.separate = false;
+        assert_eq!(audio.tracks(), 1);
+        audio = Audio { game: GameAudio::Off, mic: false, ..Audio::default() };
+        assert_eq!((audio.tracks(), audio.total_kbps()), (0, 0));
     }
 
     #[test]

@@ -5,7 +5,10 @@
 
 use std::sync::atomic::{AtomicU8, Ordering};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum Lang {
     #[default]
     Es,
@@ -120,6 +123,10 @@ texts! {
     ProblemSupport = "La captura aún no funciona en este sistema",
         "Capture doesn't work on this system yet";
     ProblemSupportHint = "De momento solo está lista en Windows", "For now it's only ready on Windows";
+    ProblemMic = "Windows no deja usar el micrófono", "Windows won't let us use the microphone";
+    ProblemMicHint =
+        "Permite el acceso a las aplicaciones de escritorio en Configuración, Privacidad, Micrófono",
+        "Allow desktop apps in Settings, Privacy, Microphone";
     ProblemUnexpected = "Algo ha fallado al capturar", "Something went wrong while capturing";
     ProblemUnexpectedHint = "Los detalles están en el registro", "The details are in the log";
 
@@ -132,6 +139,13 @@ texts! {
     Advanced = "Para afinar", "Fine tuning";
     Images = "Imágenes", "Images";
     Programs = "Programas", "Programs";
+
+    // Pistas de sonido de los clips, tal como las enseñan los editores.
+    TrackMix = "Mezcla", "Mix";
+    TrackGame = "Juego", "Game";
+    TrackSystem = "Equipo", "Computer";
+    TrackMic = "Micrófono", "Microphone";
+    TrackOthers = "Otros programas", "Other programs";
 
     // Barra de título.
     NavHome = "Inicio", "Home";
@@ -147,6 +161,14 @@ texts! {
         "Capture starts on its own as soon as you open one";
     HomeAddGame = "Ver los juegos detectados", "See detected games";
     HomeReady = "listos para guardar", "ready to save";
+    HomeHeard = "Se oye", "Sound";
+    HomeHeardGame = "El juego", "The game";
+    HomeHeardAll = "Todo el equipo", "The whole computer";
+    HomeHeardMic = "Mi voz", "My voice";
+    HomeHeardOn = "Púlsalo para que no se oiga en los clips", "Click to keep it out of your clips";
+    HomeHeardOff = "Púlsalo para que se oiga en los clips", "Click to hear it in your clips";
+    HomeHeardAdd = "Que se oiga algo más", "Hear something else too";
+    HomeHeardMore = "Volumen y micrófono", "Volume and microphone";
     HomeRecent = "Últimos clips", "Latest clips";
     HomeAll = "Ver todos", "See all";
     HomeEmpty = "Cuando pase algo bueno, pulsa {} y aparecerá aquí",
@@ -304,21 +326,51 @@ texts! {
     MethodWindow = "Ventana", "Window";
     CapCursor = "Mostrar el cursor", "Show the cursor";
 
-    SoundGame = "Sonido del equipo", "Computer sound";
-    SoundGameHint = "Con solo el juego no se cuelan llamadas ni música",
-        "With game only, calls and music stay out";
-    SoundOnlyGame = "Solo el juego", "Game only";
+    SoundComputer = "Sonido del equipo", "Computer sound";
+    SoundChosen = "Lo que elija", "What I choose";
+    SoundChosenHint = "Solo lo que esté encendido aquí abajo", "Only what's turned on below";
     SoundEverything = "Todo", "Everything";
-    SoundNone = "Nada", "None";
-    SoundGameVolume = "Volumen del juego", "Game volume";
-    SoundMic = "Grabar el micrófono", "Record the microphone";
+    SoundEverythingHint = "También las llamadas, la música y los avisos de otros programas",
+        "Including calls, music and alerts from other programs";
+    SoundVolume = "Volumen", "Volume";
+    SoundGame = "El juego", "The game";
+    SoundPlaying = "Sonando ahora", "Playing now";
+    SoundOpen = "Abierto", "Open";
+    SoundClosed = "Cerrado", "Closed";
+    SoundClosedOn = "Cerrado. Se oirá en cuanto lo abras",
+        "Closed. It will be heard as soon as you open it";
+    SoundForget = "Quitar de la lista", "Remove from the list";
+    SoundMissing = "¿Falta algún programa?", "Missing a program?";
+    SoundMissingHint = "Los que suenan salen aquí solos. Los demás se añaden a mano",
+        "The ones playing show up on their own. Add the rest by hand";
+    SoundAdd = "Añadir", "Add";
+    SoundBrowse = "Buscar en el equipo", "Browse this computer";
+    SoundVoice = "Tu voz", "Your voice";
+    SoundMic = "Micrófono", "Microphone";
     SoundMicHint = "Solo se escucha mientras hay captura", "It only listens while capturing";
-    SoundMicDevice = "Micrófono", "Microphone";
+    SoundMicDevice = "Dispositivo", "Device";
     SoundMicDefault = "El predeterminado de Windows", "Windows default";
     SoundMicMissing = "No está conectado", "Not connected";
-    SoundMicVolume = "Volumen del micrófono", "Microphone volume";
-    SoundSplit = "Voz en su propia pista", "Voice on its own track";
-    SoundSplitHint = "Para bajarla o quitarla al editar", "So you can lower or remove it when editing";
+    SoundMicNow = "Ahora, {}", "Right now, {}";
+    SoundMicWireless = "Los auriculares Bluetooth suenan peor mientras se usa su micrófono",
+        "Bluetooth headphones sound worse while their microphone is in use";
+    SoundTry = "Comprobar que se te oye", "Check that you can be heard";
+    SoundTryHint = "Escucha unos segundos sin grabar nada",
+        "Listens for a few seconds without recording anything";
+    SoundTryStart = "Probar", "Test";
+    SoundTryStop = "Parar", "Stop";
+    SoundTrySpeak = "Di algo", "Say something";
+    SoundTryGood = "Se te oye bien", "You sound good";
+    SoundTryLow = "Se te oye flojo. Sube el volumen", "You sound quiet. Turn up the volume";
+    SoundTryNothing = "No llega nada. Puede que esté silenciado",
+        "Nothing is coming in. It may be muted";
+    SoundTryFailed = "No se puede escuchar ese micrófono", "Can't listen to that microphone";
+    SoundTryFailedHint = "Mira que esté conectado y que Windows lo permita en Configuración › Privacidad",
+        "Check that it's connected and allowed in Windows Settings › Privacy";
+    SoundFile = "En el archivo", "In the file";
+    SoundSplit = "Cada cosa en su pista", "Each source on its own track";
+    SoundSplitHint = "Además de la mezcla. Sirve para bajar o quitar algo al editar",
+        "On top of the mix, so you can lower or remove something when editing";
     SoundQuality = "Calidad del sonido", "Sound quality";
 
     KeySaveHint = "Funciona aunque el juego esté a pantalla completa",

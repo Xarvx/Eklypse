@@ -1,12 +1,12 @@
 //! Ajustes. Casi todo pertenece al perfil en uso.
 
-use egui::{Event, Id, Key, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
+use egui::{Event, Id, Key, Popup, Rect, ScrollArea, Ui, UiBuilder, pos2, vec2};
 use eklypse_core::clip::{duration, size};
 use eklypse_core::i18n::{Lang, T};
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{
-    Buffer, Capture, Codec, ColorSource, Corner, GameAudio, Method, Profile, Quality, Resolution,
-    Timing,
+    AppSound, Audio, Buffer, Capture, Codec, ColorSource, Corner, GameAudio, Method, Profile,
+    Quality, Resolution, Timing,
 };
 use eklypse_core::protocol::Request;
 use eklypse_core::settings::Language;
@@ -14,8 +14,12 @@ use eklypse_core::theme::{Base, PRESETS};
 use eklypse_core::{Hotkey, Rgb};
 
 use crate::app::{App, Page};
+use crate::icons::Icon;
 use crate::skin::{Skin, body, color, mix, strong};
-use crate::widgets::{self, Tone, button, choice, pick, row, slider, swatch, text, toggle};
+use crate::sounds::{Activity, Program, Test, Verdict};
+use crate::widgets::{
+    self, Tone, button, choice, entry, icon_button, pick, row, slider, swatch, text, toggle,
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
@@ -64,7 +68,6 @@ pub struct State {
     listening: Option<usize>,
     /// La combinación pulsada no sirve.
     unsafe_key: bool,
-    microphones: Option<Vec<(String, String)>>,
 }
 
 pub fn show(app: &mut App, ui: &mut Ui) {
@@ -214,48 +217,183 @@ fn fps_name(fps: u32) -> &'static str {
 }
 
 fn sound(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
+    app.sounds.watch(ui.ctx(), app.model.status.pid);
     let a = &mut profile.audio;
-    row(ui, T::SoundGame.s(), T::SoundGameHint.s(), |ui| {
-        let options = [
-            (GameAudio::Game, T::SoundOnlyGame.s()),
-            (GameAudio::System, T::SoundEverything.s()),
-            (GameAudio::Off, T::SoundNone.s()),
-        ];
-        choice(ui, &mut a.game, &options);
-    });
-    if a.game != GameAudio::Off {
-        row(ui, T::SoundGameVolume.s(), "", |ui| {
-            slider(ui, &mut a.game_volume, 0.0..=2.0, 0.05, widgets::percent);
-        });
-    }
-    row(ui, T::SoundMic.s(), T::SoundMicHint.s(), |ui| toggle(ui, &mut a.mic));
-    if a.mic {
-        let read = app.microphones;
-        let list = app.settings.microphones.get_or_insert_with(read);
-        let options: Vec<(String, String)> =
-            std::iter::once((String::new(), T::SoundMicDefault.s().to_owned()))
-                .chain(list.iter().cloned())
-                .collect();
-        let shown = options.iter().find(|o| o.0 == a.mic_device);
-        let shown = shown.map_or(T::SoundMicMissing.s(), |o| &o.1).to_owned();
-        row(ui, T::SoundMicDevice.s(), "", |ui| {
-            if let Some(device) = pick(ui, &shown, &a.mic_device, &options) {
-                a.mic_device = device;
-            }
-        });
-        row(ui, T::SoundMicVolume.s(), "", |ui| {
-            slider(ui, &mut a.mic_volume, 0.0..=2.0, 0.05, widgets::percent);
-        });
-        if a.game != GameAudio::Off {
-            row(ui, T::SoundSplit.s(), T::SoundSplitHint.s(), |ui| toggle(ui, &mut a.separate));
+    let mut all = a.game == GameAudio::System;
+    let hint = if all { T::SoundEverythingHint } else { T::SoundChosenHint };
+    row(ui, T::SoundComputer.s(), hint.s(), |ui| {
+        let options = [(false, T::SoundChosen.s()), (true, T::SoundEverything.s())];
+        if choice(ui, &mut all, &options) {
+            a.game = if all { GameAudio::System } else { GameAudio::Game };
         }
+    });
+    if all {
+        row(ui, T::SoundVolume.s(), "", |ui| volume(ui, &mut a.game_volume));
     } else {
-        // Al volver a encenderlo, se mira otra vez qué hay conectado.
-        app.settings.microphones = None;
+        sources(app, ui, a);
     }
+
+    widgets::heading(ui, T::SoundVoice.s());
+    voice(app, ui, a);
+
+    widgets::heading(ui, T::SoundFile.s());
+    row(ui, T::SoundSplit.s(), T::SoundSplitHint.s(), |ui| toggle(ui, &mut a.separate));
     row(ui, T::SoundQuality.s(), "", |ui| {
         let options = [(96, "96"), (128, "128"), (160, "160"), (192, "192 kb/s")];
         choice(ui, &mut a.kbps, &options);
+    });
+}
+
+fn volume(ui: &mut Ui, value: &mut f32) {
+    slider(ui, value, 0.0..=2.0, 0.05, widgets::percent);
+}
+
+/// El juego y los programas, cada uno con su volumen y su interruptor.
+fn sources(app: &App, ui: &mut Ui, a: &mut Audio) {
+    let mut on = a.game == GameAudio::Game;
+    row(ui, T::SoundGame.s(), "", |ui| {
+        toggle(ui, &mut on);
+        if on {
+            volume(ui, &mut a.game_volume);
+        }
+    });
+    a.game = if on { GameAudio::Game } else { GameAudio::Off };
+
+    let programs = app.sounds.programs();
+    let mut gone = None;
+    for (i, sound) in a.apps.iter_mut().enumerate() {
+        let activity = programs.iter().find(|p| p.exe == sound.exe).map(|p| p.activity);
+        let detail = match activity {
+            Some(Activity::Playing) => T::SoundPlaying,
+            Some(_) => T::SoundOpen,
+            None if sound.on => T::SoundClosedOn,
+            None => T::SoundClosed,
+        };
+        let AppSound { exe, name, on, volume: loud } = sound;
+        ui.push_id(&*exe, |ui| {
+            row(ui, name, detail.s(), |ui| {
+                toggle(ui, on);
+                if *on {
+                    volume(ui, loud);
+                } else if activity < Some(Activity::Quiet)
+                    && icon_button(ui, Icon::Close, T::SoundForget.s()).clicked()
+                {
+                    gone = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = gone {
+        a.apps.remove(i);
+    }
+
+    // Los que tienen algo que sonar se ofrecen sin que haya que buscarlos.
+    let others: Vec<&Program> =
+        programs.iter().filter(|p| !a.apps.iter().any(|s| s.exe == p.exe)).collect();
+    for program in others.iter().filter(|p| p.activity > Activity::Open) {
+        let playing = program.activity == Activity::Playing;
+        let detail = if playing { T::SoundPlaying } else { T::SoundOpen };
+        let mut on = false;
+        ui.push_id(&program.exe, |ui| {
+            row(ui, &program.name, detail.s(), |ui| toggle(ui, &mut on));
+        });
+        if on {
+            a.apps.push(AppSound::new(&program.exe, &program.name));
+        }
+    }
+
+    row(ui, T::SoundMissing.s(), T::SoundMissingHint.s(), |ui| {
+        let skin = Skin::of(ui);
+        let add = button(ui, T::SoundAdd.s(), Tone::Plain);
+        Popup::menu(&add).width(250.0).frame(widgets::menu_frame(&skin)).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 1.0;
+            ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for program in others.iter().filter(|p| p.activity == Activity::Open) {
+                    if entry(ui, &program.name, false).clicked() {
+                        a.apps.push(AppSound::new(&program.exe, &program.name));
+                        ui.close();
+                    }
+                }
+            });
+            ui.separator();
+            if entry(ui, T::SoundBrowse.s(), false).clicked() {
+                ui.close();
+                browse(a);
+            }
+        });
+    });
+}
+
+/// Elige a mano el ejecutable de un programa.
+fn browse(a: &mut Audio) {
+    let mut dialog = rfd::FileDialog::new().set_title(T::HomeHeardAdd.s());
+    if cfg!(windows) {
+        dialog = dialog.add_filter(T::Programs.s(), &["exe"]);
+    }
+    let Some(path) = dialog.pick_file() else { return };
+    let new = AppSound::new(&path.to_string_lossy(), &eklypse_games::program_name(&path));
+    match a.apps.iter_mut().find(|s| s.exe == new.exe) {
+        Some(known) => known.on = true,
+        None => a.apps.push(new),
+    }
+}
+
+fn voice(app: &mut App, ui: &mut Ui, a: &mut Audio) {
+    row(ui, T::SoundMic.s(), T::SoundMicHint.s(), |ui| toggle(ui, &mut a.mic));
+    if !a.mic {
+        app.sounds.test = None;
+        return;
+    }
+    let list = app.sounds.microphones();
+    let used = list.iter().find(|m| a.mic_device.is_empty() || m.id == a.mic_device);
+    let hint = match used {
+        Some(m) if m.wireless => T::SoundMicWireless.s().to_owned(),
+        Some(m) if a.mic_device.is_empty() => T::SoundMicNow.with(&[&m.name]),
+        _ => String::new(),
+    };
+    let options: Vec<(String, String)> =
+        std::iter::once((String::new(), T::SoundMicDefault.s().to_owned()))
+            .chain(list.iter().map(|m| (m.id.clone(), m.name.clone())))
+            .collect();
+    let shown = match options.iter().find(|o| o.0 == a.mic_device) {
+        Some(option) => &option.1,
+        // Todavía no se sabe cuáles hay.
+        None if list.is_empty() => "…",
+        None => T::SoundMicMissing.s(),
+    };
+    row(ui, T::SoundMicDevice.s(), &hint, |ui| {
+        if let Some(device) = pick(ui, shown, &a.mic_device, &options) {
+            a.mic_device = device;
+        }
+    });
+    row(ui, T::SoundVolume.s(), "", |ui| {
+        slider(ui, &mut a.mic_volume, 0.0..=Audio::MAX_MIC, 0.05, widgets::percent);
+    });
+
+    let ctx = ui.ctx().clone();
+    let verdict = app.sounds.listen(&ctx, a);
+    if app.sounds.failed() {
+        app.say(T::SoundTryFailed.s(), T::SoundTryFailedHint.s());
+    }
+    let detail = match verdict {
+        None => T::SoundTryHint,
+        Some(Verdict::Waiting) => T::SoundTrySpeak,
+        Some(Verdict::Nothing) => T::SoundTryNothing,
+        Some(Verdict::Low) => T::SoundTryLow,
+        Some(Verdict::Good) => T::SoundTryGood,
+    };
+    row(ui, T::SoundTry.s(), detail.s(), |ui| {
+        let Some(level) = app.sounds.test.as_ref().map(|t| t.level) else {
+            if button(ui, T::SoundTryStart.s(), Tone::Plain).clicked() {
+                app.sounds.start_test(&ctx, &a.mic_device);
+            }
+            return;
+        };
+        if button(ui, T::SoundTryStop.s(), Tone::Plain).clicked() {
+            app.sounds.test = None;
+        }
+        let part = |db: f32| 1.0 - db / Test::FLOOR;
+        widgets::meter(ui, part(level), part(Test::GOOD));
     });
 }
 

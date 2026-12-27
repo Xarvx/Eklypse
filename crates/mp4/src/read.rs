@@ -75,6 +75,14 @@ impl Movie {
                 _ => {}
             }
         }
+        // La que se repite al final para el reproductor de Windows no cuenta.
+        if let Some((last, rest)) = movie.offsets.split_last()
+            && !last.is_empty()
+            && rest.contains(last)
+        {
+            movie.offsets.pop();
+            movie.tracks.pop();
+        }
         if movie.tracks.is_empty() { Err(bad("sin pistas")) } else { Ok(movie) }
     }
 

@@ -14,7 +14,7 @@ Eklypse recognizes the game you open and keeps its last seconds in memory. When 
 - **Finds games on its own.** It reads what you installed with Steam, Epic, GOG, Xbox and other stores, and recognizes the rest by their engine. You can also add them yourself.
 - **Dresses up as each game.** It takes the colors from the cover and tints the window with them. If you'd rather use your own, there are eight fixed pairs and you can pick any other.
 - **Clips and long recordings.** From 5 seconds to 10 minutes back, or an open-ended recording with **Alt+F7**.
-- **Your voice, apart.** Game sound is recorded without anything else playing on the computer, and the microphone can have its own track.
+- **You choose what's heard.** The game, your voice and any programs you like, such as your calls or your music, each with its own volume. You can change it mid-game, and each one can also have its own track for editing later.
 - **Lossless trimming.** The editor cuts the video without encoding it again.
 - **Local profiles.** Each one keeps its quality, shortcuts, look and folder, and has an emblem you draw. A game can switch to its own when it opens.
 - **Motion your way.** Turn animations off by group, speed them up, or follow what Windows says.
@@ -24,20 +24,22 @@ Eklypse recognizes the game you open and keeps its last seconds in memory. When 
 | --- | --- |
 | ![Clips](docs/capturas/clips.png) | ![Editor](docs/capturas/editor.png) |
 | ![Games](docs/capturas/juegos.png) | ![Profiles](docs/capturas/perfiles.png) |
+| ![Sound settings](docs/capturas/sonido.png) | ![Look settings](docs/capturas/ajustes.png) |
 
 The games in the pictures don't exist: they come from demo mode (`eklypse --demo`).
 
 ## What it costs
 
-Measured on a four-core laptop from 2017 with Windows 10, capturing 1080p at 60 with 30-second clips. The percentage is of the whole processor.
+Measured on a four-core laptop from 2017 with Windows 10, capturing a real game at 1080p and 60 with 30-second clips. The percentage is of the whole processor.
 
 | | Memory | Processor |
 | --- | --- | --- |
 | Waiting for a game | 6 MB | 0.0% |
-| Capturing | 6 + 114 MB | 2.1% |
+| Capturing the game, your voice and another program | 6 + 177 MB | 1 to 2% |
+| With the game in the background | the same | 0.0% |
 | Window open and idle | 51 MB more | under 0.1% |
 
-These come from one computer with a test window, not a real game. The 114 MB include the 30 seconds of video and what the graphics driver asks for; busier images take more room, around 55 MB of video at medium quality. The program is 9 MB and needs nothing else installed.
+These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. The program is 9 MB and needs nothing else installed.
 
 ## How it gets there
 
@@ -69,6 +71,8 @@ cargo build --profile dist
 ## Known limits
 
 - On Windows 10 it captures the screen, so it stops while the game is in the background. That's on purpose: otherwise the clip would show your other windows.
+- Choosing single programs needs Windows 10 version 2004 or later. Older versions record everything that plays.
+- With Bluetooth headphones, Windows lowers the quality of what you hear while their microphone is in use. You can pick another one or turn your voice off.
 - It needs a hardware video encoder. Almost every graphics card from the last decade has one.
 - To play HEVC clips inside Eklypse, Windows needs its HEVC video extension.
 - Linux is planned, but it can't capture yet.
