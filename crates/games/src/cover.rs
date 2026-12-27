@@ -28,6 +28,12 @@ pub fn illustrate(game: &mut Game, folder: &Path, online: bool) -> bool {
         return true;
     }
     let local = game.cover.take().and_then(|p| load(&fs::read(p).ok()?));
+    // Un fondo de pantalla llena el hueco. Y no es un juego que buscar en internet.
+    if game.is_desktop() {
+        let (w, h) = COVER_SIZE;
+        let filled = local.map(|p| crop(&p.to_rgb8(), w, h, FilterType::CatmullRom));
+        return filled.is_some_and(|picture| finish(game, &picture, &target));
+    }
     let picture = local
         .or_else(|| if online { download(game) } else { None })
         .map(|p| fit(&p.to_rgb8()))
@@ -231,6 +237,28 @@ mod tests {
         assert_eq!(game, before);
         fs::write(&source, "no es una imagen").unwrap();
         assert!(!import(&mut game, &source, &dir));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn el_fondo_de_pantalla_llena_la_caratula() {
+        let dir = temp("fondo");
+        let source = dir.join("fondo.png");
+        // Verde en el centro y rojo en los lados, que son lo que sobra.
+        let picture = RgbImage::from_fn(1600, 900, |x, _| {
+            image::Rgb(if (500..1100).contains(&x) { [30, 170, 60] } else { [220, 20, 20] })
+        });
+        picture.save(&source).unwrap();
+        let mut desktop = Game { cover: Some(source), ..Game::desktop() };
+        assert!(illustrate(&mut desktop, &dir, true));
+        let cover = image::open(desktop.cover.unwrap()).unwrap().to_rgb8();
+        assert_eq!(cover.dimensions(), COVER_SIZE);
+        assert!([(5, 5), (200, 300), (395, 595)].iter().all(|(x, y)| {
+            let px = cover.get_pixel(*x, *y);
+            px[1] > 120 && px[0] < 90
+        }));
+        // Con un color liso no hay nada que enseñar, y tampoco se busca fuera.
+        assert!(!illustrate(&mut Game::desktop(), &dir, true));
         fs::remove_dir_all(dir).unwrap();
     }
 

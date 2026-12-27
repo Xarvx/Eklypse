@@ -19,8 +19,8 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_ACCESS_LOST, DXGI_ERROR_DEVICE_REMOVED, DXGI_ERROR_DEVICE_RESET,
 };
 use windows::Win32::Graphics::Gdi::{
-    ClientToScreen, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY, MonitorFromPoint,
-    MonitorFromWindow,
+    ClientToScreen, GetMonitorInfoW, HMONITOR, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTOPRIMARY,
+    MONITORINFO, MonitorFromPoint, MonitorFromWindow,
 };
 use windows::Win32::System::Threading::{
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentThread,
@@ -180,7 +180,10 @@ fn region(window: HWND) -> Option<Region> {
     unsafe {
         if window.is_invalid() {
             let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
-            return Some(Region { monitor, rect: RECT::default() });
+            let mut info =
+                MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+            let found = GetMonitorInfoW(monitor, &mut info).as_bool();
+            return found.then_some(Region { monitor, rect: info.rcMonitor });
         }
         if !IsWindow(Some(window)).as_bool() || IsIconic(window).as_bool() {
             return None;
@@ -777,9 +780,6 @@ fn finish(result: io::Result<eklypse_core::protocol::SavedClip>, report: &Report
 fn crop_of(region: &Region, gpu: &Gpu) -> RECT {
     let d = gpu.desktop;
     let (w, h) = (d.right - d.left, d.bottom - d.top);
-    if region.rect == RECT::default() {
-        return RECT { left: 0, top: 0, right: w, bottom: h };
-    }
     let left = (region.rect.left - d.left).clamp(0, w - 2);
     let top = (region.rect.top - d.top).clamp(0, h - 2);
     let right = (region.rect.right - d.left).clamp(left + 2, w);
@@ -792,7 +792,7 @@ fn crop_of(region: &Region, gpu: &Gpu) -> RECT {
 struct Server {
     job: Option<Box<Job>>,
     live: Option<Live>,
-    /// El juego no está delante, según el proceso central.
+    /// No hay un juego delante, según el proceso central.
     away: bool,
     /// La ventana no se ve, según se mira desde aquí. El proceso central no siempre
     /// lo sabe, así que tampoco puede avisar de la vuelta.
@@ -845,7 +845,9 @@ pub fn serve(orders: &Receiver<Order>, report: &Arc<impl Fn(Report) + Send + Syn
 
 impl Server {
     fn stopped(&self) -> bool {
-        self.away || self.hidden || self.paused
+        // El escritorio se graba siempre, haya o no un juego delante.
+        let whole = self.job.as_ref().is_some_and(|job| job.is_desktop());
+        (self.away && !whole) || self.hidden || self.paused
     }
 
     /// Se está capturando ahora mismo.
@@ -979,7 +981,7 @@ impl Server {
             Ok(Step::Continue) => {}
             Ok(Step::Hidden) => self.hidden = true,
             Ok(Step::Restart) => {
-                log::info!("el juego ha cambiado de tamaño: se reinicia la captura");
+                log::info!("la imagen ha cambiado de tamaño: se reinicia la captura");
                 // Un vídeo no puede cambiar de tamaño a mitad: la grabación
                 // sigue en un archivo nuevo.
                 self.keep_recording = self.close(report);
@@ -1047,7 +1049,7 @@ mod tests {
     fn server(window: u64) -> Server {
         let job = Job {
             window,
-            pid: 0,
+            pid: 70,
             game_id: String::new(),
             game: String::new(),
             profile: String::new(),
@@ -1105,6 +1107,12 @@ mod tests {
         s.handle(Order::Paused(false), &report);
         assert!(!s.stopped());
         s.handle(Order::Foreground(false), &report);
+        assert!(s.stopped());
+
+        // El escritorio se graba haya lo que haya delante, pero también se puede parar.
+        s.job.as_mut().unwrap().pid = 0;
+        assert!(!s.stopped());
+        s.handle(Order::Paused(true), &report);
         assert!(s.stopped());
     }
 }

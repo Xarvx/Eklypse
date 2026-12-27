@@ -3,7 +3,7 @@
 use egui::{Align2, Popup, Rect, ScrollArea, Sense, Ui, UiBuilder, pos2, vec2};
 use eklypse_core::clip::{decimal, duration, size};
 use eklypse_core::i18n::{Lang, T};
-use eklypse_core::profile::{AppSound, GameAudio, MotionKind};
+use eklypse_core::profile::MotionKind;
 use eklypse_core::protocol::{Phase, Request, Status};
 
 use crate::app::{App, Page};
@@ -54,8 +54,8 @@ pub struct State {
     flight: Option<(Once, Vec<Ray>, f32)>,
     /// Lo que se dibujó en el último fotograma, por si hay que echarlo a volar.
     rays: Vec<Ray>,
-    /// Qué volver a oír al encender el juego: solo él o todo el equipo.
-    unmuted: GameAudio,
+    /// Lo que ocuparon entonces los mandos.
+    tall: f32,
 }
 
 impl Default for State {
@@ -67,7 +67,7 @@ impl Default for State {
             bloom: Glide::at(0.0),
             flight: None,
             rays: Vec::new(),
-            unmuted: GameAudio::Game,
+            tall: 0.0,
         }
     }
 }
@@ -216,7 +216,9 @@ fn eclipse(app: &mut App, ui: &mut Ui, stage: Rect) {
     let left = center.x + sun * 1.46 + 46.0;
     let column = Rect::from_min_max(pos2(left, stage.top()), stage.max);
     let height = 290.0;
-    let top = column.center().y - height / 2.0;
+    // Centrados, salvo que por abajo no quepan.
+    let lowest = column.bottom() - app.home.tall - 4.0;
+    let top = (column.center().y - height / 2.0).min(lowest).max(column.top());
     let mut ui = ui.new_child(
         UiBuilder::new()
             .id_salt("mandos")
@@ -225,6 +227,7 @@ fn eclipse(app: &mut App, ui: &mut Ui, stage: Rect) {
     let ui = &mut ui;
     ui.spacing_mut().item_spacing.y = 5.0;
     controls(app, ui, &skin, &status);
+    app.home.tall = ui.min_rect().height();
 }
 
 fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
@@ -251,6 +254,7 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
             app.go(&ui.ctx().clone(), Page::Games);
         }
         ui.add_space(12.0);
+        seen(app, ui, skin);
         heard(app, ui, skin);
         return;
     };
@@ -297,6 +301,7 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
         });
     });
     ui.add_space(12.0);
+    seen(app, ui, skin);
     heard(app, ui, skin);
     ui.add_space(6.0);
     if let Some(seconds) = status.buffer.recording {
@@ -339,40 +344,76 @@ fn kept(ui: &mut Ui, skin: &Skin, seconds: f32) {
     painter.galley(at, words, skin.dim);
 }
 
+/// El nombre de una fila, si lo tiene. Ocupa lo que el más largo: así empiezan todas a la vez.
+fn label(ui: &mut Ui, skin: &Skin, words: Option<T>) {
+    let lay = |t: T| ui.painter().layout_no_wrap(t.s().into(), body(14.5), skin.dim);
+    let wide = lay(T::HomeSeen).size().x.max(lay(T::HomeHeard).size().x);
+    let galley = words.map(lay);
+    let (place, _) = ui.allocate_exact_size(vec2(wide + 6.0, widgets::HEIGHT), Sense::hover());
+    if let Some(galley) = galley {
+        let at = pos2(place.left(), place.center().y - galley.size().y / 2.0);
+        ui.painter().galley(at, galley, skin.dim);
+    }
+}
+
+/// Lo que se ve en los clips: el juego o la pantalla entera.
+fn seen(app: &mut App, ui: &mut Ui, skin: &Skin) {
+    let desktop = app.model.status.desktop;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        label(ui, skin, Some(T::HomeSeen));
+        for (whole, name, tip) in [
+            (false, T::HomeSeenGame, T::HomeSeenGameTip),
+            (true, T::HomeSeenDesktop, T::HomeSeenDesktopTip),
+        ] {
+            let lit = widgets::lit(ui, name.s(), desktop == whole).on_hover_text(tip.s());
+            if lit.clicked() && desktop != whole {
+                app.send(Request::SetDesktop(whole));
+                if whole {
+                    app.tell(T::HomeDesktopTold.s(), T::HomeDesktopToldHint.s());
+                }
+            }
+        }
+    });
+    // Solo hace falta contarlo cuando no es lo de siempre.
+    let mut settings = app.model.settings.clone();
+    if settings.desktop == desktop {
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 4.0;
+        label(ui, skin, None);
+        ui.add_space(4.0);
+        text(ui, T::HomeSeenNow.s(), body(13.5), skin.dim);
+        if button(ui, T::HomeSeenKeep.s(), Tone::Quiet).clicked() {
+            settings.desktop = desktop;
+            app.put_settings(settings);
+        }
+    });
+}
+
 /// Lo que se oye en los clips, a mano para cambiarlo sin salir de aquí.
 fn heard(app: &mut App, ui: &mut Ui, skin: &Skin) {
     /// Más no caben con holgura; el resto está en el menú.
     const SHOWN: usize = 4;
     let ctx = ui.ctx().clone();
+    // Grabando el escritorio no hay un juego aparte: es el equipo entero.
+    let desktop = app.model.status.desktop;
     let before = app.profile().clone();
     let mut profile = before.clone();
     let audio = &mut profile.audio;
     let tips = [T::HomeHeardOn.s(), T::HomeHeardOff.s()];
     ui.horizontal_wrapped(|ui| {
         ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
-        let label = ui.painter().layout_no_wrap(T::HomeHeard.s().into(), body(14.5), skin.dim);
-        let place = vec2(label.size().x + 6.0, widgets::HEIGHT);
-        let (place, _) = ui.allocate_exact_size(place, Sense::hover());
-        let at = pos2(place.left(), place.center().y - label.size().y / 2.0);
-        ui.painter().galley(at, label, skin.dim);
-
-        let whole = audio.game == GameAudio::System;
-        let name = if whole { T::HomeHeardAll } else { T::HomeHeardGame };
-        let mut on = audio.game != GameAudio::Off;
-        if widgets::sun(ui, name.s(), &mut on, tips) {
-            if on {
-                audio.game = app.home.unmuted;
-            } else {
-                app.home.unmuted = std::mem::replace(&mut audio.game, GameAudio::Off);
-            }
-        }
+        label(ui, skin, Some(T::HomeHeard));
+        let first = if desktop { T::HomeHeardComputer } else { T::HomeHeardGame };
+        widgets::sun(ui, first.s(), &mut audio.game, tips);
         widgets::sun(ui, T::HomeHeardMic.s(), &mut audio.mic, tips);
-        if whole {
-            // Los programas ya van dentro.
-            return;
-        }
         for sound in audio.apps.iter_mut().take(SHOWN) {
             ui.push_id(&sound.exe, |ui| widgets::sun(ui, &sound.name, &mut sound.on, tips));
+        }
+        if !desktop {
+            widgets::sun(ui, T::HomeHeardOthers.s(), &mut audio.others, tips);
         }
         let more = widgets::icon_button(ui, Icon::Plus, T::HomeHeardAdd.s());
         Popup::menu(&more).width(250.0).frame(widgets::menu_frame(skin)).show(|ui| {
@@ -386,10 +427,11 @@ fn heard(app: &mut App, ui: &mut Ui, skin: &Skin) {
                     }
                 }
                 for program in app.sounds.programs() {
+                    let on = audio.now(desktop).hears(&program.exe);
                     if !audio.apps.iter().any(|s| s.exe == program.exe)
-                        && widgets::entry(ui, &program.name, false).clicked()
+                        && widgets::entry(ui, &program.name, on).clicked()
                     {
-                        audio.apps.push(AppSound::new(&program.exe, &program.name));
+                        audio.set_app(&program.exe, &program.name, !on);
                         ui.close();
                     }
                 }

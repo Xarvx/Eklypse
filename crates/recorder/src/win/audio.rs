@@ -12,13 +12,13 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use eklypse_core::profile::{Audio, GameAudio, Voice};
+use eklypse_core::profile::{Audio, Voice};
 use windows::Win32::System::Threading::AvSetMmThreadCharacteristicsW;
 use windows::core::w;
 
 use super::aac::{Aac, PRIMING};
 use super::call::Call;
-use super::scout::{self, Ask, Find};
+use super::scout::{self, Ask, Find, Wanted};
 use super::session::{Shared, Sleeper};
 use super::stream::{Input, Stream, denied, samples, time_of};
 use super::{Runtime, now};
@@ -122,6 +122,7 @@ fn listen(
         }
         mixer.collect();
         mixer.request();
+        mixer.answer();
         let due = now() >= next_mix;
         let hurry = mixer.poll(due);
         if due {
@@ -182,6 +183,11 @@ impl Source {
         }
     }
 
+    /// Es un programa de los que busca y abre el otro hilo por su cuenta.
+    fn roams(&self) -> bool {
+        matches!(self.voice, Voice::App(_) | Voice::Others)
+    }
+
     /// El proceso que escucha, si no es un dispositivo.
     fn process(&self) -> Option<u32> {
         if let Input::Process(pid) = self.input { Some(pid) } else { None }
@@ -210,7 +216,7 @@ struct Talk {
     clean: Queue,
     /// Todo lo que salía por los altavoces, cuando no se ha podido separar.
     whole: Queue,
-    /// Procesos elegidos que suenan por ahí: `whole` ya los trae.
+    /// Procesos que se escuchan aparte y suenan por ahí: `whole` ya los trae.
     around: Vec<u32>,
     /// Peso de `whole` al acabar el último bloque.
     weight: f32,
@@ -245,6 +251,8 @@ struct Mixer {
     tracks: Vec<Track>,
     asks: Sender<Ask>,
     finds: Receiver<Find>,
+    /// Suena cuando alguien más abre el sonido.
+    bell: Arc<AtomicBool>,
     ticket: u32,
     /// Siguiente muestra que falta por mezclar.
     next: Option<i64>,
@@ -254,7 +262,7 @@ struct Mixer {
     scratch: Vec<Stereo>,
     /// Este Windows es anterior a la versión 2004 y no sabe escuchar un solo
     /// proceso: se graba todo lo que suena.
-    whole: bool,
+    old: bool,
 }
 
 impl Mixer {
@@ -271,12 +279,13 @@ impl Mixer {
         }
         let (asks, inbox) = channel();
         let (outbox, finds) = channel();
-        let reader = thread::current();
+        let bell = Arc::<AtomicBool>::default();
+        let (reader, ring) = (thread::current(), bell.clone());
         // Se queda suelto: termina solo cuando nadie le pide nada más.
         thread::Builder::new()
             .name("programas".into())
             .stack_size(STACK)
-            .spawn(move || scout::run(&inbox, outbox, reader, game))?;
+            .spawn(move || scout::run(&inbox, outbox, reader, game, ring))?;
         let mut mixer = Self {
             shared,
             game,
@@ -287,12 +296,13 @@ impl Mixer {
             tracks,
             asks,
             finds,
+            bell,
             ticket: 0,
             next: None,
             loudness: Loudness::default(),
             main: silence.clone(),
             scratch: silence,
-            whole: false,
+            old: false,
         };
         mixer.tune(audio);
         Ok(mixer)
@@ -300,30 +310,39 @@ impl Mixer {
 
     /// Ajusta las fuentes a lo que se quiere oír ahora.
     fn tune(&mut self, audio: Audio) {
-        let game = match audio.game {
-            GameAudio::Off => None,
-            GameAudio::Game if self.game != 0 && !self.whole => Some(Input::Process(self.game)),
-            _ => Some(Input::System),
+        self.audio = audio;
+        let playing = self.audio.game && self.game != 0;
+        let main = match self.speakers() {
+            true => Some(Input::System),
+            false => playing.then_some(Input::Process(self.game)),
         };
-        let mic = audio.mic.then(|| Input::Microphone(audio.mic_device.clone()));
-        self.set(&Voice::Game, game, audio.game_volume);
-        self.set(&Voice::Mic, mic, audio.mic_volume);
-        for source in &mut self.sources {
-            if let Voice::App(exe) = &source.voice {
-                match audio.apps_on().find(|app| app.exe == *exe) {
-                    Some(app) => source.volume = app.volume,
+        let volume = if playing { self.audio.game_volume } else { self.audio.others_volume };
+        let mic = self.audio.mic.then(|| Input::Microphone(self.audio.mic_device.clone()));
+        self.set(&Voice::Game, main, volume);
+        self.set(&Voice::Mic, mic, self.audio.mic_volume);
+        for mut source in std::mem::take(&mut self.sources) {
+            if source.roams() {
+                match self.volume_of(&source.voice) {
+                    Some(volume) => source.volume = volume,
                     None => source.leave(),
                 }
             }
+            self.sources.push(source);
         }
-        if let Some(talk) = &mut self.talk {
-            match audio.apps_on().find(|app| talk.voice == Voice::App(app.exe.clone())) {
-                Some(app) => talk.volume = app.volume,
+        if let Some(mut talk) = self.talk.take() {
+            match self.volume_of(&talk.voice) {
+                Some(volume) => talk.volume = volume,
                 None => talk.call = None,
             }
+            self.talk = Some(talk);
         }
-        self.audio = audio;
         self.search();
+    }
+
+    /// Si se escucha lo que sale por los altavoces en lugar de cada cosa por su lado.
+    fn speakers(&self) -> bool {
+        let any = || self.audio.voices().iter().any(|voice| *voice != Voice::Mic);
+        self.audio.is_whole(self.game != 0) || self.old && any()
     }
 
     fn set(&mut self, voice: &Voice, input: Option<Input>, volume: f32) {
@@ -340,11 +359,25 @@ impl Mixer {
         }
     }
 
-    /// Encarga buscar los programas elegidos.
+    /// Encarga buscar los programas que hay que oír.
     fn search(&self) {
-        let apps = self.audio.apps_on().filter(|_| !self.whole);
-        let game = self.sources.iter().any(|s| !s.leaving && s.input == Input::Process(self.game));
-        let _ = self.asks.send(Ask::Apps(apps.map(|app| app.exe.clone()).collect(), game));
+        let mut wanted = Wanted::default();
+        if !self.speakers() {
+            wanted = Wanted {
+                apps: self.audio.apps_on().map(|app| app.exe.clone()).collect(),
+                others: self.audio.others,
+                off: self.audio.apps_off().map(|app| app.exe.clone()).collect(),
+                game: self.audio.game && self.game != 0,
+            };
+        }
+        let _ = self.asks.send(Ask::Apps(wanted));
+    }
+
+    /// Si alguien más ha abierto el sonido, que lo busquen antes de que suene.
+    fn answer(&self) {
+        if self.bell.swap(false, Ordering::Relaxed) {
+            let _ = self.asks.send(Ask::News);
+        }
     }
 
     /// Recoge lo que ha encontrado y abierto el otro hilo.
@@ -352,9 +385,9 @@ impl Mixer {
         while let Ok(find) = self.finds.try_recv() {
             match find {
                 Find::Opened(ticket, result) => self.opened(ticket, result),
-                Find::App(exe, pid, stream) => {
-                    let Some(volume) = self.volume_of(&exe) else { continue };
-                    let (voice, input) = (Voice::App(exe), Input::Process(pid));
+                Find::App(voice, pid, stream) => {
+                    let Some(volume) = self.volume_of(&voice) else { continue };
+                    let input = Input::Process(pid);
                     let known = |s: &Source| s.voice == voice && s.input == input;
                     let place = self.sources.iter().position(known).unwrap_or_else(|| {
                         self.sources.push(Source::new(voice, input, volume));
@@ -369,17 +402,15 @@ impl Mixer {
                     }
                 }
                 Find::Gone(pid) => {
-                    let gone = |s: &&mut Source| {
-                        matches!(s.voice, Voice::App(_)) && s.input == Input::Process(pid)
-                    };
+                    let gone = |s: &&mut Source| s.roams() && s.input == Input::Process(pid);
                     self.sources.iter_mut().filter(gone).for_each(Source::leave);
                 }
-                Find::Call(exe, around, call) => {
-                    let Some(volume) = self.volume_of(&exe) else { continue };
+                Find::Call(voice, around, call) => {
+                    let Some(volume) = self.volume_of(&voice) else { continue };
                     // Lo que quedara de la anterior va antes que lo de esta.
                     let old = self.talk.take().map(|t| (t.clean, t.whole, t.weight));
                     let (clean, whole, weight) = old.unwrap_or_default();
-                    let (voice, call) = (Voice::App(exe), Some(call));
+                    let call = Some(call);
                     self.talk = Some(Talk { voice, volume, call, clean, whole, around, weight });
                 }
                 Find::Around(list) => {
@@ -408,17 +439,22 @@ impl Mixer {
         self.talk.as_mut()?.call.as_deref_mut()
     }
 
-    /// Volumen de un programa. `None` si ya no se quiere oír.
-    fn volume_of(&self, exe: &str) -> Option<f32> {
-        self.audio.apps_on().find(|app| app.exe == exe).map(|app| app.volume)
+    /// Volumen de un programa. `None` si no hay que escucharlo aparte.
+    fn volume_of(&self, voice: &Voice) -> Option<f32> {
+        let audio = &self.audio;
+        match voice {
+            _ if self.speakers() => None,
+            Voice::App(exe) => audio.apps_on().find(|app| app.exe == *exe).map(|app| app.volume),
+            Voice::Others => audio.others.then_some(audio.others_volume),
+            _ => None,
+        }
     }
 
     /// Le pide lo que falte.
     fn request(&mut self) {
         for source in &mut self.sources {
             let missing = source.stream.is_none() && source.asked.is_none() && !source.leaving;
-            // Los programas los busca y los abre el otro hilo por su cuenta.
-            if missing && !matches!(source.voice, Voice::App(_)) && Instant::now() >= source.retry {
+            if missing && !source.roams() && Instant::now() >= source.retry {
                 self.ticket += 1;
                 source.asked = Some(self.ticket);
                 let _ = self.asks.send(Ask::Open(self.ticket, source.input.clone()));
@@ -452,7 +488,7 @@ impl Mixer {
         source.retry = Instant::now() + Duration::from_secs(source.failures.min(10).into());
         if source.process().is_some() && source.failures == 3 {
             log::warn!("no se deja escuchar solo el juego: se graba todo lo que suene");
-            self.whole = true;
+            self.old = true;
             self.tune(self.audio.clone());
         }
     }
@@ -620,7 +656,7 @@ fn each(
         log::info!("el sonido se vuelve a abrir ({:?}): {e}", source.voice);
         source.close();
         // Los programas los vuelve a buscar el otro hilo.
-        if let (Voice::App(_), Some(pid)) = (&source.voice, process) {
+        if let (true, Some(pid)) = (source.roams(), process) {
             let _ = asks.send(Ask::Lost(pid));
             source.leaving = true;
         }

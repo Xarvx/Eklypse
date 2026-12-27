@@ -20,6 +20,8 @@ pub struct Settings {
     pub online_covers: bool,
     /// Ya se ha visto la bienvenida.
     pub welcomed: bool,
+    /// Grabar todo el escritorio desde que se abre Eklypse, en lugar de solo los juegos.
+    pub desktop: bool,
     /// Ajustes por juego, por identificador.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub games: BTreeMap<String, GamePrefs>,
@@ -36,6 +38,7 @@ impl Default for Settings {
             autostart: false,
             online_covers: true,
             welcomed: false,
+            desktop: false,
             games: BTreeMap::new(),
             manual: Vec::new(),
         }

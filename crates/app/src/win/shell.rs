@@ -276,6 +276,7 @@ impl Shell {
         View {
             phase: self.brain.phase(),
             game: self.brain.game().map(|g| g.name.clone()),
+            desktop: self.brain.desktop(),
             recording: self.brain.recording(),
             colors: self.brain.colors(),
         }
@@ -287,6 +288,7 @@ impl Shell {
             Pick::Save => Input::Do(Action::Save),
             Pick::Record => Input::Do(Action::Record),
             Pick::Pause => Input::Do(Action::Pause),
+            Pick::Desktop => Input::FromWindow(Request::SetDesktop(!self.brain.desktop())),
             Pick::Quit => Input::Quit,
         }
     }

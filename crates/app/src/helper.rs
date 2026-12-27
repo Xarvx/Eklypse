@@ -43,6 +43,9 @@ pub fn library(paths: &Paths) -> io::Result<()> {
     }
     for mut game in games {
         let before = game.clone();
+        if game.is_desktop() {
+            game.cover = eklypse_games::wallpaper();
+        }
         if illustrate(&mut game, &covers, task.online) && game != before {
             send(&mut out, &LibraryReply::Ready(Box::new(game)))?;
         }

@@ -19,6 +19,8 @@ use super::wide;
 pub struct View {
     pub phase: Phase,
     pub game: Option<String>,
+    /// Se graba todo el escritorio.
+    pub desktop: bool,
     pub recording: bool,
     pub colors: CoverColors,
 }
@@ -37,6 +39,7 @@ pub enum Pick {
     Save,
     Record,
     Pause,
+    Desktop,
     Quit,
 }
 
@@ -154,6 +157,8 @@ pub fn menu(window: HWND, view: &View) -> Option<Pick> {
         Some((Pick::Record, record, playing)),
         Some((Pick::Pause, pause, playing)),
         None,
+        Some((Pick::Desktop, T::TrayDesktop, true)),
+        None,
         Some((Pick::Quit, T::TrayQuit, true)),
     ];
     // SAFETY: el menú se destruye siempre; los textos viven hasta `AppendMenuW`,
@@ -164,7 +169,10 @@ pub fn menu(window: HWND, view: &View) -> Option<Pick> {
             let _ = match item {
                 Some((pick, text, enabled)) => {
                     let text = wide(text.s());
-                    let flags = if enabled { MF_STRING } else { MF_STRING | MF_GRAYED };
+                    let checked = pick == Pick::Desktop && view.desktop;
+                    let flags = MF_STRING
+                        | if enabled { MF_ENABLED } else { MF_GRAYED }
+                        | if checked { MF_CHECKED } else { MF_UNCHECKED };
                     AppendMenuW(menu, flags, pick as usize, PCWSTR(text.as_ptr()))
                 }
                 None => AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null()),
@@ -178,7 +186,7 @@ pub fn menu(window: HWND, view: &View) -> Option<Pick> {
         let flags = TPM_RETURNCMD | TPM_NONOTIFY | TPM_RIGHTBUTTON;
         let picked = TrackPopupMenu(menu, flags, at.x, at.y, None, window, None).0;
         let _ = DestroyMenu(menu);
-        [Pick::Open, Pick::Save, Pick::Record, Pick::Pause, Pick::Quit]
+        [Pick::Open, Pick::Save, Pick::Record, Pick::Pause, Pick::Desktop, Pick::Quit]
             .into_iter()
             .find(|p| *p as i32 == picked)
     }

@@ -82,6 +82,9 @@ texts! {
     MonthsShort = "ene feb mar abr may jun jul ago sep oct nov dic",
         "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec";
 
+    // El escritorio, donde iría el nombre de un juego: en los clips y en su carpeta.
+    Desktop = "Escritorio", "Desktop";
+
     // Bandeja del sistema y avisos sobre el juego.
     TrayOpen = "Abrir Eklypse", "Open Eklypse";
     TraySave = "Guardar clip", "Save clip";
@@ -89,6 +92,7 @@ texts! {
     TrayResume = "Reanudar", "Resume";
     TrayRecord = "Empezar a grabar", "Start recording";
     TrayRecordStop = "Terminar la grabación", "Stop recording";
+    TrayDesktop = "Grabar todo el escritorio", "Record the whole desktop";
     TrayQuit = "Salir", "Quit";
     TipIdle = "Eklypse: esperando un juego", "Eklypse: waiting for a game";
     TipCapturing = "Eklypse: capturando {}", "Eklypse: capturing {}";
@@ -161,13 +165,26 @@ texts! {
         "Capture starts on its own as soon as you open one";
     HomeAddGame = "Ver los juegos detectados", "See detected games";
     HomeReady = "listos para guardar", "ready to save";
+    HomeSeen = "Se ve", "Picture";
+    HomeSeenGame = "El juego", "The game";
+    HomeSeenGameTip = "Solo sale el juego, aunque cambies de ventana",
+        "Only the game shows, even if you switch windows";
+    HomeSeenDesktop = "Todo el escritorio", "The whole desktop";
+    HomeSeenDesktopTip = "Sale todo lo que haya en tu pantalla principal",
+        "Everything on your main screen shows";
+    HomeSeenNow = "Hasta que cierres Eklypse", "Until you quit Eklypse";
+    HomeSeenKeep = "Dejarlo así siempre", "Always keep it this way";
+    HomeDesktopTold = "Se graba todo el escritorio", "Recording the whole desktop";
+    HomeDesktopToldHint = "En los clips saldrá lo que haya en la pantalla, también tus mensajes",
+        "Clips will show whatever is on screen, your messages too";
     HomeHeard = "Se oye", "Sound";
+    HomeHeardComputer = "El equipo", "The computer";
     HomeHeardGame = "El juego", "The game";
-    HomeHeardAll = "Todo el equipo", "The whole computer";
     HomeHeardMic = "Mi voz", "My voice";
+    HomeHeardOthers = "Todo lo demás", "Everything else";
     HomeHeardOn = "Púlsalo para que no se oiga en los clips", "Click to keep it out of your clips";
     HomeHeardOff = "Púlsalo para que se oiga en los clips", "Click to hear it in your clips";
-    HomeHeardAdd = "Que se oiga algo más", "Hear something else too";
+    HomeHeardAdd = "Elegir más programas", "Choose more programs";
     HomeHeardMore = "Volumen y micrófono", "Volume and microphone";
     HomeRecent = "Últimos clips", "Latest clips";
     HomeAll = "Ver todos", "See all";
@@ -324,14 +341,16 @@ texts! {
     MethodWindow = "Ventana", "Window";
     CapCursor = "Mostrar el cursor", "Show the cursor";
 
-    SoundComputer = "Sonido del equipo", "Computer sound";
-    SoundChosen = "Lo que elija", "What I choose";
-    SoundChosenHint = "Solo lo que esté encendido aquí abajo", "Only what's turned on below";
-    SoundEverything = "Todo", "Everything";
-    SoundEverythingHint = "También las llamadas, la música y los avisos de otros programas",
-        "Including calls, music and alerts from other programs";
+    SoundList = "Qué se oye en los clips", "What you hear in clips";
+    SoundListHint = "Lo que enciendas se oye. Lo que apagues no, aunque esté sonando",
+        "What's on is heard. What's off isn't, even if it's playing";
+    SoundOthers = "Todo lo demás", "Everything else";
+    SoundOthersHint = "Cualquier otro programa que suene", "Any other program that plays sound";
     SoundVolume = "Volumen", "Volume";
     SoundGame = "El juego", "The game";
+    SoundComputer = "El equipo", "The computer";
+    SoundComputerHint = "Todo lo que suene y no esté en esta lista",
+        "Anything that plays sound and isn't on this list";
     SoundPlaying = "Sonando ahora", "Playing now";
     SoundOpen = "Abierto", "Open";
     SoundClosed = "Cerrado", "Closed";
@@ -447,6 +466,9 @@ texts! {
 
     GenLanguage = "Idioma", "Language";
     GenLanguageAuto = "El de Windows", "Same as Windows";
+    GenDesktop = "Qué se ve en los clips", "What clips show";
+    GenDesktopHint = "En Inicio puedes cambiarlo solo hasta que cierres Eklypse",
+        "On Home you can change it just until you quit Eklypse";
     GenAutostart = "Arrancar con Windows", "Start with Windows";
     GenAutostartHint = "Se queda junto al reloj, sin abrir la ventana",
         "It stays by the clock without opening the window";

@@ -1,3 +1,4 @@
+pub mod desk;
 pub mod http;
 pub mod icon;
 pub mod process;

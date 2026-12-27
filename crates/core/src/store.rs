@@ -5,7 +5,6 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
-use serde::de::DeserializeOwned;
 
 use crate::game::slug;
 use crate::profile::Profile;
@@ -37,7 +36,7 @@ impl Store {
     }
 
     pub fn load_settings(&self) -> Settings {
-        read_or_default(&self.settings_path())
+        read_or_default(&self.settings_path(), |text| toml::from_str(text))
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -52,7 +51,7 @@ impl Store {
             .flatten()
             .filter_map(|entry| {
                 let file = entry.path().join("profile.toml");
-                let mut profile: Profile = file.is_file().then(|| read_or_default(&file))?;
+                let mut profile = file.is_file().then(|| read_or_default(&file, Profile::parse))?;
                 // Manda el nombre de la carpeta: permite copiar un perfil a mano.
                 profile.id = entry.file_name().to_str()?.to_owned();
                 profile.sanitize();
@@ -98,9 +97,12 @@ impl Store {
 
 /// Lee un TOML. Si está dañado lo aparta con extensión `.roto` en vez de
 /// machacarlo: el usuario puede querer rescatar algo.
-fn read_or_default<T: DeserializeOwned + Default>(path: &Path) -> T {
+fn read_or_default<T: Default>(
+    path: &Path,
+    parse: impl Fn(&str) -> Result<T, toml::de::Error>,
+) -> T {
     let Ok(text) = fs::read_to_string(path) else { return T::default() };
-    toml::from_str(&text).unwrap_or_else(|_| {
+    parse(&text).unwrap_or_else(|_| {
         let _ = fs::rename(path, path.with_extension("roto"));
         T::default()
     })

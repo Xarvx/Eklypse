@@ -25,6 +25,8 @@ pub enum Request {
     SetPaused(bool),
     /// Empezar o terminar una grabación larga.
     SetRecording(bool),
+    /// Grabar todo el escritorio o solo el juego, hasta que se cierre Eklypse.
+    SetDesktop(bool),
     PutProfile(Box<Profile>),
     DeleteProfile(String),
     ActivateProfile(String),
@@ -78,6 +80,8 @@ pub enum Phase {
 pub struct Status {
     pub phase: Phase,
     pub game: Option<Game>,
+    /// Se está grabando todo el escritorio.
+    pub desktop: bool,
     /// Proceso del juego, 0 si no hay.
     pub pid: u32,
     /// Duración pedida para los clips.
@@ -169,7 +173,8 @@ pub struct SavedClip {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Order {
     Start(Box<Job>),
-    /// El juego ha ganado o perdido el primer plano.
+    /// Hay un juego delante o ha dejado de haberlo. Sin él se para la captura, salvo que
+    /// se esté grabando todo el escritorio.
     Foreground(bool),
     Paused(bool),
     Save,
@@ -196,6 +201,13 @@ pub struct Job {
     pub template: String,
     /// Carpeta para miniaturas y para el búfer en disco.
     pub cache: PathBuf,
+}
+
+impl Job {
+    /// Sin ventana ni proceso, lo que se graba es el escritorio entero.
+    pub fn is_desktop(&self) -> bool {
+        self.window == 0 && self.pid == 0
+    }
 }
 
 /// Del grabador al proceso central.

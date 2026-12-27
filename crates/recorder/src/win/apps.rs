@@ -171,6 +171,11 @@ impl<F: Fn(u32, u32) -> bool> Table<F> {
         Some(last)
     }
 
+    /// El ejecutable de ese programa.
+    pub fn program(&self, pid: u32) -> Option<String> {
+        Some(self.owner(pid)?.exe.clone())
+    }
+
     /// Procesos de un programa que no ha abierto él mismo.
     fn roots(&self, exe: &str) -> impl Iterator<Item = u32> {
         self.all
@@ -179,9 +184,32 @@ impl<F: Fn(u32, u32) -> bool> Table<F> {
             .map(|p| p.pid)
     }
 
-    /// Si un proceso cuelga de otro, o es él mismo.
+    /// Si un proceso cuelga de otro, o es él mismo. El 0 no es ninguno: es lo que se dice
+    /// cuando no hay un juego.
     pub fn under(&self, pid: u32, top: u32) -> bool {
-        self.line(pid).any(|p| p.pid == top)
+        top != 0 && self.line(pid).any(|p| p.pid == top)
+    }
+
+    /// Los demás que suenan. `apart` ya se escucha por su lado, o no se tiene que oír, y
+    /// los programas de `off` tampoco. Quien los haya abierto a ellos los traería
+    /// consigo, así que se queda fuera.
+    pub fn rest(&self, sounding: &[u32], apart: &[u32], off: &[String]) -> Vec<u32> {
+        let quiet: Vec<u32> = off.iter().flat_map(|exe| self.roots(exe)).collect();
+        let clear = |pid: &u32| {
+            self.owner(*pid).is_some_and(|program| !off.contains(&program.exe))
+                && !apart.iter().any(|top| self.under(*pid, *top))
+                && !apart.iter().chain(&quiet).any(|low| self.under(*low, *pid))
+        };
+        self.tops(sounding.iter().copied().filter(clear).collect())
+    }
+
+    /// Deja solo los de arriba: escuchando a uno ya se oye todo lo que cuelga de él.
+    fn tops(&self, mut list: Vec<u32>) -> Vec<u32> {
+        list.sort_unstable();
+        list.dedup();
+        let all = list.clone();
+        list.retain(|pid| !all.iter().any(|top| top != pid && self.under(*pid, *top)));
+        list
     }
 
     /// Qué escuchar para oír cada programa y nada más. El juego va aparte y no
@@ -212,11 +240,10 @@ impl<F: Fn(u32, u32) -> bool> Table<F> {
                 out.extend(own.map(|pid| (exe.clone(), pid)));
             }
         }
+        let tops = self.tops(out.iter().map(|(_, pid)| *pid).collect());
         out.sort_by_key(|(_, pid)| *pid);
         out.dedup_by_key(|(_, pid)| *pid);
-        // Si uno cuelga de otro, con el de arriba ya se oyen los dos.
-        let tops: Vec<u32> = out.iter().map(|(_, pid)| *pid).collect();
-        out.retain(|(_, pid)| !tops.iter().any(|top| top != pid && self.under(*pid, *top)));
+        out.retain(|(_, pid)| tops.contains(pid));
         out
     }
 }
@@ -319,6 +346,37 @@ mod tests {
     fn uno_dentro_de_otro_cuenta_una_vez() {
         let t = table(&[(20, 1, "a.exe"), (21, 20, "b.exe"), (22, 21, "b.exe")]);
         assert_eq!(found(&t, &["b.exe", "a.exe"], 0, &[]), [20]);
+    }
+
+    #[test]
+    fn todo_lo_demas_menos_lo_apagado() {
+        let t = table(&[
+            (10, 4, "explorer.exe"),
+            (20, 10, "llamadas.exe"),
+            (21, 20, "llamadas.exe"),
+            (30, 10, "juego.exe"),
+            (31, 30, "motor.exe"),
+            (40, 10, "navegador.exe"),
+            (41, 40, "navegador.exe"),
+            (50, 20, "navegador.exe"),
+            (60, 10, "musica.exe"),
+            (61, 60, "musicahelper.exe"),
+        ]);
+        let all = [10, 21, 31, 41, 50, 60, 61, 99];
+        let rest = |apart: &[u32], off: &[&str]| {
+            let off: Vec<String> = off.iter().map(|s| (*s).into()).collect();
+            t.rest(&all, apart, &off)
+        };
+        // El escritorio lo ha abierto todo: escucharlo a él traería también el juego.
+        assert_eq!(rest(&[30], &[]), [21, 41, 50, 60]);
+        assert_eq!(rest(&[30, 20], &[]), [41, 60], "lo que cuelga de un elegido va con él");
+        assert_eq!(rest(&[30], &["llamadas.exe"]), [41, 50, 60], "abrir un enlace no lo calla");
+        assert_eq!(rest(&[30], &["llamadas.exe", "musica.exe"]), [41, 50]);
+        assert_eq!(rest(&[30], &["navegador.exe"]), [21, 60]);
+        // Un programa que ha abierto a otro apagado no se puede oír sin él.
+        let t = table(&[(20, 1, "a.exe"), (21, 20, "b.exe"), (22, 21, "a.exe")]);
+        assert!(t.rest(&[20, 21], &[], &["b.exe".into()]).is_empty());
+        assert_eq!(t.rest(&[20, 21], &[], &["a.exe".into()]), [21; 0]);
     }
 
     #[test]

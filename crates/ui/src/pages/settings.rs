@@ -5,8 +5,8 @@ use eklypse_core::clip::{duration, size};
 use eklypse_core::i18n::{Lang, T};
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{
-    AppSound, Audio, Buffer, Capture, Codec, ColorSource, Corner, GameAudio, Method, Profile,
-    Quality, Resolution, Timing,
+    AppSound, Audio, Buffer, Capture, Codec, ColorSource, Corner, Method, Profile, Quality,
+    Resolution, Timing,
 };
 use eklypse_core::protocol::Request;
 use eklypse_core::settings::Language;
@@ -219,19 +219,11 @@ fn fps_name(fps: u32) -> &'static str {
 fn sound(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
     app.sounds.watch(ui.ctx(), app.model.status.pid);
     let a = &mut profile.audio;
-    let mut all = a.game == GameAudio::System;
-    let hint = if all { T::SoundEverythingHint } else { T::SoundChosenHint };
-    row(ui, T::SoundComputer.s(), hint.s(), |ui| {
-        let options = [(false, T::SoundChosen.s()), (true, T::SoundEverything.s())];
-        if choice(ui, &mut all, &options) {
-            a.game = if all { GameAudio::System } else { GameAudio::Game };
-        }
-    });
-    if all {
-        row(ui, T::SoundVolume.s(), "", |ui| volume(ui, &mut a.game_volume));
-    } else {
-        sources(app, ui, a);
-    }
+    let dim = Skin::of(ui).dim;
+    widgets::heading(ui, T::SoundList.s());
+    text(ui, T::SoundListHint.s(), body(13.5), dim);
+    ui.add_space(6.0);
+    sources(app, ui, a);
 
     widgets::heading(ui, T::SoundVoice.s());
     voice(app, ui, a);
@@ -244,20 +236,24 @@ fn sound(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
     });
 }
 
-fn volume(ui: &mut Ui, value: &mut f32) {
-    slider(ui, value, 0.0..=2.0, 0.05, widgets::percent);
+/// Un interruptor con su volumen al lado, que solo sirve encendido.
+fn switch(ui: &mut Ui, on: &mut bool, volume: &mut f32) {
+    toggle(ui, on);
+    if *on {
+        slider(ui, volume, 0.0..=2.0, 0.05, widgets::percent);
+    }
 }
 
-/// El juego y los programas, cada uno con su volumen y su interruptor.
+/// Todo lo que se puede oír del equipo, cada cosa con su interruptor y su volumen.
 fn sources(app: &App, ui: &mut Ui, a: &mut Audio) {
-    let mut on = a.game == GameAudio::Game;
-    row(ui, T::SoundGame.s(), "", |ui| {
-        toggle(ui, &mut on);
-        if on {
-            volume(ui, &mut a.game_volume);
-        }
-    });
-    a.game = if on { GameAudio::Game } else { GameAudio::Off };
+    // Grabando el escritorio no hay un juego aparte: es el equipo entero.
+    let desktop = app.model.status.desktop;
+    let (first, hint) = if desktop {
+        (T::SoundComputer.s(), T::SoundComputerHint.s())
+    } else {
+        (T::SoundGame.s(), "")
+    };
+    row(ui, first, hint, |ui| switch(ui, &mut a.game, &mut a.game_volume));
 
     let programs = app.sounds.programs();
     let mut gone = None;
@@ -269,13 +265,12 @@ fn sources(app: &App, ui: &mut Ui, a: &mut Audio) {
             None if sound.on => T::SoundClosedOn,
             None => T::SoundClosed,
         };
-        let AppSound { exe, name, on, volume: loud } = sound;
+        let AppSound { exe, name, on, volume } = sound;
         ui.push_id(&*exe, |ui| {
             row(ui, name, detail.s(), |ui| {
-                toggle(ui, on);
-                if *on {
-                    volume(ui, loud);
-                } else if activity < Some(Activity::Quiet)
+                switch(ui, on, volume);
+                if !*on
+                    && activity < Some(Activity::Quiet)
                     && icon_button(ui, Icon::Close, T::SoundForget.s()).clicked()
                 {
                     gone = Some(i);
@@ -287,19 +282,28 @@ fn sources(app: &App, ui: &mut Ui, a: &mut Audio) {
         a.apps.remove(i);
     }
 
-    // Los que tienen algo que sonar se ofrecen sin que haya que buscarlos.
+    // Los que tienen algo que sonar se ofrecen sin que haya que buscarlos. Mientras no
+    // se toquen, van con todo lo demás.
     let others: Vec<&Program> =
         programs.iter().filter(|p| !a.apps.iter().any(|s| s.exe == p.exe)).collect();
     for program in others.iter().filter(|p| p.activity > Activity::Open) {
         let playing = program.activity == Activity::Playing;
         let detail = if playing { T::SoundPlaying } else { T::SoundOpen };
-        let mut on = false;
+        let mut sound = AppSound::new(&program.exe, &program.name);
+        let now = a.now(desktop);
+        (sound.on, sound.volume) = (now.others, now.others_volume);
+        let before = sound.clone();
         ui.push_id(&program.exe, |ui| {
-            row(ui, &program.name, detail.s(), |ui| toggle(ui, &mut on));
+            row(ui, &program.name, detail.s(), |ui| switch(ui, &mut sound.on, &mut sound.volume));
         });
-        if on {
-            a.apps.push(AppSound::new(&program.exe, &program.name));
+        if sound != before {
+            a.apps.push(sound);
         }
+    }
+    if !desktop {
+        row(ui, T::SoundOthers.s(), T::SoundOthersHint.s(), |ui| {
+            switch(ui, &mut a.others, &mut a.others_volume);
+        });
     }
 
     row(ui, T::SoundMissing.s(), T::SoundMissingHint.s(), |ui| {
@@ -331,11 +335,7 @@ fn browse(a: &mut Audio) {
         dialog = dialog.add_filter(T::Programs.s(), &["exe"]);
     }
     let Some(path) = dialog.pick_file() else { return };
-    let new = AppSound::new(&path.to_string_lossy(), &eklypse_games::program_name(&path));
-    match a.apps.iter_mut().find(|s| s.exe == new.exe) {
-        Some(known) => known.on = true,
-        None => a.apps.push(new),
-    }
+    a.set_app(&path.to_string_lossy(), &eklypse_games::program_name(&path), true);
 }
 
 fn voice(app: &mut App, ui: &mut Ui, a: &mut Audio) {
@@ -655,6 +655,10 @@ fn general(app: &mut App, ui: &mut Ui) {
             (Language::En, "English"),
         ];
         choice(ui, &mut s.language, &options);
+    });
+    row(ui, T::GenDesktop.s(), T::GenDesktopHint.s(), |ui| {
+        let options = [(false, T::HomeSeenGame.s()), (true, T::HomeSeenDesktop.s())];
+        choice(ui, &mut s.desktop, &options);
     });
     row(ui, T::GenAutostart.s(), T::GenAutostartHint.s(), |ui| toggle(ui, &mut s.autostart));
     row(ui, T::GenCovers.s(), T::GenCoversHint.s(), |ui| toggle(ui, &mut s.online_covers));

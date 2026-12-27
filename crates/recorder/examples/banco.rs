@@ -23,8 +23,12 @@
 //! `llamada=si` abre uno que está en una llamada, que Windows no deja escuchar, y
 //! otro que no se ha elegido: solo puede oírse el primero. Con `llamada=otros` el
 //! segundo suena por otros altavoces.
+//! `demas=si` oye todo lo que suene menos uno de los dos, que está apagado en la
+//! lista. Con `demas=llamada` el apagado está en una llamada, y con `demas=cambio` se
+//! apaga y se vuelve a encender con la captura en marcha.
 //! `altavoces=1` hace sonar todo eso por los segundos de la lista de Windows. Si son
-//! virtuales, no se oye nada.
+//! virtuales, no se oye nada, y con `fuerza=25` los tonos de los otros programas se
+//! distinguen de la música que tenga puesta quien prueba.
 
 #[cfg(not(windows))]
 fn main() {
@@ -66,6 +70,14 @@ mod stage {
     pub const FLASH_TOP: i32 = 200;
     /// Opción que dice por dónde suena todo.
     pub const SPEAKERS: &str = "altavoces=";
+    /// Y la que dice cuántas veces más fuerte suenan los otros programas.
+    pub const STRENGTH: &str = "fuerza=";
+    /// A cuánto suenan si no se dice nada: casi no se oye.
+    pub const FAINT: f32 = 0.002;
+
+    pub fn strength() -> f32 {
+        std::env::args().find_map(|a| a.strip_prefix(STRENGTH)?.parse().ok()).unwrap_or(1.0)
+    }
 
     fn seconds() -> f64 {
         let (mut t, mut f) = (0, 0);
@@ -137,7 +149,7 @@ mod stage {
             let mut window = open()?;
             std::thread::spawn(move || {
                 // Un tono de 1 kHz muy flojo mientras dura el destello.
-                let loud = if hidden { 0.002 } else { 0.01 };
+                let loud = if hidden { FAINT } else { 0.01 };
                 let beep = |at: f64| if at.fract() < 0.1 { loud } else { 0.0 };
                 if let Err(e) = play(1000.0, "", beep) {
                     eprintln!("sin sonido de prueba: {e}");
@@ -231,7 +243,8 @@ mod stage {
     /// Hace de otro programa: un tono continuo que casi no se oye.
     pub fn sing(pitch: f64, how: &str) -> Result<()> {
         leave_with_the_bench();
-        play(pitch, how, |_| 0.002)
+        let loud = FAINT * strength();
+        play(pitch, how, |_| loud)
     }
 
     /// Un tono con el volumen que toque en cada instante. Puede ser una «llamada» o
@@ -333,7 +346,7 @@ mod bench {
     };
     use windows::core::{BOOL, HSTRING, PWSTR};
 
-    use super::stage::{BIT, BITS, FLASH_TOP, SPEAKERS};
+    use super::stage::{BIT, BITS, FLASH_TOP, SPEAKERS, STRENGTH, strength};
 
     /// Los otros programas, con tonos lejos entre sí y del pitido de la ventana.
     const VOICES: [(&str, f64); 2] = [("banco-voz-1.exe", 700.0), ("banco-voz-2.exe", 1900.0)];
@@ -342,9 +355,9 @@ mod bench {
 
     struct Stage(Child);
 
-    /// La opción de los altavoces, tal como se ha pedido.
-    fn speakers() -> Option<String> {
-        std::env::args().find(|a| a.starts_with(SPEAKERS))
+    /// Las opciones de por dónde suena todo y cuánto, tal como se han pedido.
+    fn speakers() -> impl Iterator<Item = String> {
+        std::env::args().filter(|a| a.starts_with(SPEAKERS) || a.starts_with(STRENGTH))
     }
 
     /// Abre una copia del banco con otro nombre, que Windows ve como otro programa.
@@ -502,6 +515,17 @@ mod bench {
             singers.push(singer(&folder, VOICES[0], "llamada")?);
             singers.push(singer(&folder, VOICES[1], if call == "otros" { call } else { "" })?);
         }
+        let rest = get("demas");
+        if !rest.is_empty() {
+            // El primero está en la lista y el segundo no: es uno más.
+            let on = rest == "cambio";
+            // Con todo al mismo volumen se escucharían los altavoces de siempre, y puede
+            // que esto suene por otros.
+            let volume = if options.contains_key("altavoces") { 0.99 } else { 1.0 };
+            apps.push(AppSound { on, volume, ..AppSound::new(VOICES[0].0, "") });
+            singers.push(singer(&folder, VOICES[0], if rest == "llamada" { rest } else { "" })?);
+            singers.push(singer(&folder, VOICES[1], "")?);
+        }
         let mut job = Job {
             window,
             pid,
@@ -512,7 +536,11 @@ mod bench {
             capture,
             audio: Audio {
                 mic: get("micro") == "si",
-                separate: voices || !call.is_empty() || get("pistas") == "si",
+                others: !rest.is_empty(),
+                separate: voices
+                    || !call.is_empty()
+                    || ["si", "llamada"].contains(&rest)
+                    || get("pistas") == "si",
                 apps,
                 ..Audio::default()
             },
@@ -572,6 +600,14 @@ mod bench {
             let last = apps.len() - 1;
             (apps[last - 1].on, apps[last].volume) = (false, 2.0);
             orders.send(Order::Start(Box::new(job)))?;
+            std::thread::sleep(part);
+        } else if rest == "cambio" {
+            let part = Duration::from_secs(1 + u64::from(seconds)) / 3;
+            for on in [false, true] {
+                std::thread::sleep(part);
+                job.audio.apps[0].on = on;
+                orders.send(Order::Start(Box::new(job.clone())))?;
+            }
             std::thread::sleep(part);
         } else {
             std::thread::sleep(Duration::from_secs(u64::from(seconds) + 1));
@@ -639,11 +675,18 @@ mod bench {
         for (name, track) in &heard {
             println!("pista «{name}»: {track}");
         }
-        let result = result.and_then(|()| match call {
+        // Con el equipo cargado puede fallar la imagen, y el sonido interesa igual.
+        let sounds = match call {
             "" if voices => chosen(&heard),
+            "" if !rest.is_empty() => others(&heard, rest == "cambio"),
             "" => Ok(()),
             _ => called(&heard),
-        });
+        };
+        println!(
+            "sonido: {}",
+            sounds.as_ref().map_or_else(ToString::to_string, |()| "bien".into())
+        );
+        let result = result.and(sounds);
         // Lo que ha estado sin ventana, más lo que se tarda en verlo, no llega a 3 s.
         let (long, whole) = (recording.seconds, seconds as f32 + 2.0);
         ensure!(!hides || long > whole - 3.0, "de {whole} s solo se han grabado {long:.1}");
@@ -764,6 +807,10 @@ mod bench {
             ensure!((min - period).abs() < 0.2 && (max - period).abs() < 0.2, "ritmo irregular");
         }
 
+        // Con una sola pista, lo demás no deja oír los pitidos.
+        if std::env::args().any(|a| a == "demas=cambio") {
+            return Ok(());
+        }
         let edges = |on: Vec<(i64, bool)>| -> Vec<f64> {
             on.windows(2).filter(|w| !w[0].1 && w[1].1).map(|w| w[1].0 as f64 / 1e4).collect()
         };
@@ -968,6 +1015,57 @@ mod bench {
         let inside = beeps(call) / beeps(game);
         println!("  y en la de la llamada, {inside:.2}");
         ensure!(inside < 0.3, "el juego se cuela en la pista de la llamada");
+        Ok(())
+    }
+
+    /// Comprueba que se oye lo que no está en la lista y nunca lo que está apagado.
+    fn others(tracks: &[(String, Heard)], swapped: bool) -> Result<()> {
+        let find = |name: &str| tracks.iter().find(|t| t.0 == name).map(|t| &t.1);
+        let mix = tracks.first().map(|t| &t.1).context("sin sonido")?;
+        let show = |heard: &Heard, i: usize| -> String {
+            heard.tones.iter().map(|t| format!("{:.2} ", t[i] * 1e3)).collect()
+        };
+        println!("  lo de la lista, en la mezcla: {}", show(mix, 0));
+        println!("  lo demás, en la mezcla: {}", show(mix, 1));
+        println!("  el juego, en la mezcla: {}", show(mix, 2));
+        // La última mitad de segundo puede estar a medias.
+        let n = mix.tones.len() - 1;
+        ensure!(n > 8, "las pistas son muy cortas");
+        // Aquí se cuela lo que tenga puesto quien prueba, y la música a ratos también da
+        // en estas notas. Pero un tono de verdad está siempre: se mira el peor cuarto.
+        let least = |i: usize, range: std::ops::Range<usize>| {
+            let mut all: Vec<f64> = mix.tones[range].iter().map(|t| t[i]).collect();
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 4]
+        };
+        let loud = f64::from(strength()) * 0.002;
+        let on = |tone: f64| tone > loud * 0.6;
+        ensure!(on(least(1, 0..n)), "falta lo que no está en la lista");
+        if swapped {
+            // Sin las costuras, que caen cerca de cada tercio.
+            let third = n / 3;
+            let turns = [1..third - 1, third + 2..third * 2 - 1, third * 2 + 2..n];
+            let turns = turns.map(|range| on(least(0, range)));
+            ensure!(turns == [true, false, true], "al apagarlo y encenderlo, se oye {turns:?}");
+            return Ok(());
+        }
+        let leaks = least(0, 0..n);
+        ensure!(leaks < loud * 0.3, "se oye lo que está apagado: {leaks:.5}");
+        let (game, rest) = (find("Juego"), find("Otros programas"));
+        let (game, rest) = (game.context("falta el juego")?, rest.context("falta lo demás")?);
+        let same = rest.tones[..n].iter().map(|t| t[1]).sum::<f64>();
+        let same = mix.tones[..n].iter().map(|t| t[1]).sum::<f64>() / same;
+        println!("  lo demás suena en la mezcla {same:.2} veces lo que en su pista");
+        ensure!((0.9..1.1).contains(&same), "lo demás no suena una sola vez");
+        let leaks = mix.tones.iter().map(|t| t[0]).fold(0.0, f64::max);
+        if leaks > loud * 0.1 {
+            println!("  hay otros programas sonando, de verdad: no se comprueba más");
+            return Ok(());
+        }
+        let sum = |heard: &Heard| heard.tones[..n].iter().map(|t| t[2]).sum::<f64>();
+        let twice = sum(mix) / sum(game);
+        println!("  y el juego, {twice:.2}");
+        ensure!((0.8..1.25).contains(&twice), "el juego no suena una sola vez");
         Ok(())
     }
 

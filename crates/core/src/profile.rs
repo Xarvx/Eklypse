@@ -46,6 +46,15 @@ impl Default for Profile {
 }
 
 impl Profile {
+    /// Lee un perfil. Los de la versión 0.1 se ponen al día.
+    pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
+        let mut saved: toml::Table = toml::from_str(text)?;
+        if let Some(audio) = saved.get_mut("audio").and_then(toml::Value::as_table_mut) {
+            Audio::modernize(audio);
+        }
+        saved.try_into()
+    }
+
     /// Deja cada valor dentro de lo que el programa soporta. Los TOML se pueden
     /// editar a mano, así que no se confía en ellos.
     pub fn sanitize(&mut self) {
@@ -283,11 +292,16 @@ pub enum Buffer {
     Disk,
 }
 
+/// Lo que se oye en los clips. Cada cosa tiene su interruptor, y lo que se apaga no
+/// se oye aunque suene.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Audio {
-    pub game: GameAudio,
+    pub game: bool,
     pub game_volume: f32,
+    /// Los programas que no están en `apps`.
+    pub others: bool,
+    pub others_volume: f32,
     pub mic: bool,
     /// Identificador del dispositivo; vacío es el predeterminado del sistema.
     pub mic_device: String,
@@ -295,15 +309,17 @@ pub struct Audio {
     /// Cada cosa en su pista, además de la primera, que las lleva todas juntas.
     pub separate: bool,
     pub kbps: u32,
-    /// Programas que se pueden oír además del juego.
+    /// Programas con interruptor propio.
     pub apps: Vec<AppSound>,
 }
 
 impl Default for Audio {
     fn default() -> Self {
         Self {
-            game: GameAudio::Game,
+            game: true,
             game_volume: 1.0,
+            others: false,
+            others_volume: 1.0,
             mic: true,
             mic_device: String::new(),
             mic_volume: 1.0,
@@ -352,11 +368,12 @@ impl AppSound {
 /// Algo que se oye en los clips.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Voice {
-    /// El juego, o todo el equipo si se ha pedido así.
     Game,
     Mic,
     /// El programa con este ejecutable.
     App(String),
+    /// Todos los demás.
+    Others,
 }
 
 impl Audio {
@@ -368,8 +385,27 @@ impl Audio {
     pub const MAX_TRACKS: usize = 7;
     const MAX_APPS: usize = 24;
 
+    /// Antes había que elegir entre el juego, que se guardaba como «game», y todo el
+    /// equipo, «system». Con todo el equipo se oían también los programas apagados.
+    fn modernize(saved: &mut toml::Table) {
+        let Some(toml::Value::String(old)) = saved.get("game").cloned() else { return };
+        saved.insert("game".into(), (old != "off").into());
+        if old != "system" {
+            return;
+        }
+        let volume = saved.get("game_volume").cloned().unwrap_or(1.0.into());
+        saved.insert("others".into(), true.into());
+        saved.insert("others_volume".into(), volume.clone());
+        let apps = saved.get_mut("apps").and_then(toml::Value::as_array_mut);
+        for app in apps.into_iter().flatten().filter_map(toml::Value::as_table_mut) {
+            app.insert("on".into(), true.into());
+            app.insert("volume".into(), volume.clone());
+        }
+    }
+
     fn sanitize(&mut self) {
         self.game_volume = finite(self.game_volume, 1.0).clamp(0.0, 2.0);
+        self.others_volume = finite(self.others_volume, 1.0).clamp(0.0, 2.0);
         self.mic_volume = finite(self.mic_volume, 1.0).clamp(0.0, Self::MAX_MIC);
         self.kbps =
             *Self::KBPS.iter().min_by_key(|k| k.abs_diff(self.kbps)).unwrap_or(&Self::KBPS[2]);
@@ -383,18 +419,59 @@ impl Audio {
         self.apps.truncate(Self::MAX_APPS);
     }
 
-    /// Programas que hay que escuchar aparte. Con todo el equipo ya van dentro.
+    /// Los programas encendidos.
     pub fn apps_on(&self) -> impl Iterator<Item = &AppSound> {
-        let apart = self.game != GameAudio::System;
-        self.apps.iter().filter(move |app| apart && app.on)
+        self.apps.iter().filter(|app| app.on)
+    }
+
+    /// Los que no se tienen que oír aunque se oigan todos los demás.
+    pub fn apps_off(&self) -> impl Iterator<Item = &AppSound> {
+        self.apps.iter().filter(|app| !app.on)
+    }
+
+    /// Si un programa se oye, tenga o no interruptor propio.
+    pub fn hears(&self, exe: &str) -> bool {
+        self.apps.iter().find(|app| app.exe == exe).map_or(self.others, |app| app.on)
+    }
+
+    /// Le pone su propio interruptor.
+    pub fn set_app(&mut self, exe: &str, name: &str, on: bool) {
+        let mut new = AppSound::new(exe, name);
+        match self.apps.iter_mut().find(|app| app.exe == new.exe) {
+            Some(known) => known.on = on,
+            None => {
+                new.on = on;
+                self.apps.push(new);
+            }
+        }
+    }
+
+    /// Si se oye todo lo que suena en el equipo y a un mismo volumen. Entonces no
+    /// hace falta escuchar cada cosa por su lado. `game` si hay un juego en marcha.
+    pub fn is_whole(&self, game: bool) -> bool {
+        let same = |on: bool, volume: f32| on && volume == self.others_volume;
+        self.others
+            && !self.separate
+            && (!game || same(self.game, self.game_volume))
+            && self.apps.iter().all(|app| same(app.on, app.volume))
+    }
+
+    /// Lo que se oye según lo que se esté grabando. En el escritorio no hay un juego: su
+    /// interruptor vale para todo lo que suene y no tenga uno propio.
+    pub fn now(&self, desktop: bool) -> Self {
+        if !desktop {
+            return self.clone();
+        }
+        Self { game: false, others: self.game, others_volume: self.game_volume, ..self.clone() }
     }
 
     /// Todo lo que se oye, en el orden en que va en el archivo.
     pub fn voices(&self) -> Vec<Voice> {
-        let game = (self.game != GameAudio::Off).then_some(Voice::Game);
+        let game = self.game.then_some(Voice::Game);
         let mic = self.mic.then_some(Voice::Mic);
         let apps = self.apps_on().map(|app| Voice::App(app.exe.clone()));
-        game.into_iter().chain(mic).chain(apps).collect()
+        let others = self.others.then_some(Voice::Others);
+        game.into_iter().chain(mic).chain(apps).chain(others).collect()
     }
 
     /// Pistas que tendrá el archivo. Por separado va una más, la primera, con
@@ -410,17 +487,6 @@ impl Audio {
     pub fn total_kbps(&self) -> u32 {
         self.kbps * self.tracks() as u32
     }
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum GameAudio {
-    /// Solo el proceso del juego: ni Discord ni la música.
-    #[default]
-    Game,
-    /// Todo lo que suena en el equipo.
-    System,
-    Off,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -668,13 +734,73 @@ mod tests {
         assert_eq!(names, [("llamadas.exe", "Llamadas"), ("musica.exe", "musica")]);
         let calls = Voice::App("llamadas.exe".into());
         assert_eq!(audio.voices(), [Voice::Game, Voice::Mic, calls.clone()]);
-        // Con todo el equipo, sus voces ya vienen con lo demás.
-        audio.game = GameAudio::System;
-        assert_eq!(audio.voices(), [Voice::Game, Voice::Mic]);
-        audio.game = GameAudio::Off;
-        assert_eq!(audio.voices(), [Voice::Mic, calls]);
+        audio.game = false;
+        assert_eq!(audio.voices(), [Voice::Mic, calls.clone()]);
+        assert!(audio.hears("llamadas.exe") && !audio.hears("otro.exe"));
+        // Lo apagado no se oye ni siquiera con todo lo demás.
+        audio.others = true;
+        assert_eq!(audio.voices(), [Voice::Mic, calls, Voice::Others]);
+        assert!(audio.hears("otro.exe") && !audio.hears("musica.exe"));
+        audio.set_app("Musica.exe", "Música", true);
+        audio.set_app("otro.exe", "Otro", false);
+        let on: Vec<_> = audio.apps.iter().map(|a| (&*a.exe, a.on)).collect();
+        assert_eq!(on, [("llamadas.exe", true), ("musica.exe", true), ("otro.exe", false)]);
         let text = toml::to_string_pretty(&audio).unwrap();
         assert_eq!(toml::from_str::<Audio>(&text).unwrap(), audio);
+    }
+
+    #[test]
+    fn en_el_escritorio_el_primer_interruptor_es_el_equipo() {
+        let music = AppSound { on: false, ..AppSound::new("musica.exe", "Música") };
+        let audio = Audio { game_volume: 0.5, apps: vec![music], ..Audio::default() };
+        let whole = audio.now(true);
+        assert_eq!(whole.voices(), [Voice::Mic, Voice::Others]);
+        assert_eq!(whole.others_volume, 0.5);
+        assert!(whole.hears("otro.exe") && !whole.hears("musica.exe"));
+        let quiet = Audio { game: false, others: true, ..audio }.now(true);
+        assert_eq!(quiet.voices(), [Voice::Mic]);
+    }
+
+    #[test]
+    fn cuando_basta_con_escuchar_los_altavoces() {
+        let calls = AppSound::new("llamadas.exe", "Llamadas");
+        let mut audio = Audio { others: true, apps: vec![calls], ..Audio::default() };
+        assert!(audio.is_whole(true));
+        audio.mic_volume = 2.0;
+        assert!(audio.is_whole(true), "el micrófono va siempre aparte");
+        audio.game_volume = 0.5;
+        assert!(!audio.is_whole(true) && audio.is_whole(false), "sin juego da igual el suyo");
+        audio.game_volume = 1.0;
+        for change in [
+            |a: &mut Audio| a.others = false,
+            |a: &mut Audio| a.game = false,
+            |a: &mut Audio| a.separate = true,
+            |a: &mut Audio| a.apps[0].on = false,
+            |a: &mut Audio| a.apps[0].volume = 0.3,
+        ] {
+            let mut other = audio.clone();
+            change(&mut other);
+            assert!(!other.is_whole(true), "{other:?}");
+        }
+    }
+
+    #[test]
+    fn los_perfiles_de_la_version_anterior_suenan_igual() {
+        let read = |text: &str| Profile::parse(text).unwrap().audio;
+        assert_eq!(read("[audio]\nmic = false\n"), Audio { mic: false, ..Audio::default() });
+        assert_eq!(read("[audio]\ngame = \"game\"\n"), Audio::default());
+        assert!(!read("[audio]\ngame = \"off\"\n").game);
+        // Con «system» se oía todo a la vez, dijera lo que dijera cada interruptor.
+        let all = read(
+            "[audio]\ngame = \"system\"\ngame_volume = 0.5\n\
+             [[audio.apps]]\nexe = \"llamadas.exe\"\non = false\nvolume = 1.5\n",
+        );
+        assert!(all.game && all.others && all.apps[0].on && all.is_whole(true));
+        assert_eq!((all.game_volume, all.others_volume), (0.5, 0.5));
+        let profile = Profile { audio: all, ..Profile::default() };
+        let text = toml::to_string_pretty(&profile).unwrap();
+        assert_eq!(Profile::parse(&text).unwrap(), profile, "y ya se guarda como los nuevos");
+        assert!(Profile::parse("esto = [no es toml").is_err());
     }
 
     #[test]
@@ -690,7 +816,7 @@ mod tests {
         assert_eq!(audio.tracks(), Audio::MAX_TRACKS);
         audio.separate = false;
         assert_eq!(audio.tracks(), 1);
-        audio = Audio { game: GameAudio::Off, mic: false, ..Audio::default() };
+        audio = Audio { game: false, mic: false, ..Audio::default() };
         assert_eq!((audio.tracks(), audio.total_kbps()), (0, 0));
     }
 

@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use eklypse_core::i18n::T;
-use eklypse_core::profile::{Audio, GameAudio, Voice};
+use eklypse_core::profile::{Audio, Voice};
 
 use crate::save::AUDIO_RATE;
 
@@ -226,13 +226,16 @@ impl Layout {
 
     /// Nombre y caudal de cada pista.
     pub fn describe(&self, audio: &Audio) -> Vec<(String, u32)> {
+        // Si no se oye nada más por su cuenta, los demás son el equipo entero.
+        let alone = !audio.game && audio.apps_on().next().is_none();
         let name = |voice: &Voice| match voice {
-            Voice::Game if audio.game == GameAudio::System => T::TrackSystem.s().to_owned(),
             Voice::Game => T::TrackGame.s().to_owned(),
             Voice::Mic => T::TrackMic.s().to_owned(),
             Voice::App(exe) => {
                 audio.apps.iter().find(|a| a.exe == *exe).map_or(exe, |a| &a.name).clone()
             }
+            Voice::Others if alone => T::TrackSystem.s().to_owned(),
+            Voice::Others => T::TrackOthers.s().to_owned(),
         };
         let mut names: Vec<String> = match (self.tracks, audio.voices().as_slice()) {
             (0, _) => Vec::new(),
@@ -385,11 +388,11 @@ mod tests {
         audio.apps[0].on = false;
         assert!(joined.fits(&audio));
         assert_eq!(names(&joined, &audio), ["Juego"]);
-        audio.game = GameAudio::Off;
+        audio.game = false;
         assert!(joined.fits(&audio), "todo apagado: queda en silencio");
         assert!(!Layout::new(&audio).fits(&Audio::default()), "de nada a algo sí obliga");
 
-        audio = Audio { separate: true, game: GameAudio::Game, mic: true, ..audio };
+        audio = Audio { separate: true, game: true, mic: true, ..audio };
         let split = Layout::new(&audio);
         assert_eq!(names(&split, &audio), ["Mezcla", "Juego", "Micrófono"]);
         assert_eq!(split.track_of(&Voice::Mic), Some(2));
@@ -399,9 +402,13 @@ mod tests {
         assert!(!split.fits(&audio), "no hay pista para el programa nuevo");
         assert!(!split.fits(&Audio { separate: false, ..audio.clone() }));
         assert!(!split.fits(&Audio { kbps: 96, ..audio.clone() }));
-        audio.game = GameAudio::System;
-        audio.mic = true;
-        assert_eq!(names(&Layout::new(&audio), &audio), ["Mezcla", "Equipo", "Micrófono"]);
+        (audio.mic, audio.others) = (true, true);
+        assert_eq!(
+            names(&Layout::new(&audio), &audio),
+            ["Mezcla", "Juego", "Micrófono", "Llamadas", "Otros programas"]
+        );
+        audio = Audio { game: false, others: true, separate: true, ..Audio::default() };
+        assert_eq!(names(&Layout::new(&audio), &audio), ["Mezcla", "Micrófono", "Equipo"]);
     }
 
     #[test]

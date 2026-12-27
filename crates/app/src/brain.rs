@@ -134,6 +134,25 @@ struct Session {
     greeted: bool,
 }
 
+impl Session {
+    fn new(game: Game, window: u64, pid: u32) -> Self {
+        Self {
+            game,
+            window,
+            pid,
+            phase: Phase::Starting,
+            front: true,
+            paused: false,
+            video: None,
+            buffer: BufferStatus::default(),
+            recording: false,
+            problem: None,
+            crashes: 0,
+            greeted: false,
+        }
+    }
+}
+
 pub struct Brain {
     pub paths: Paths,
     store: Store,
@@ -147,6 +166,9 @@ pub struct Brain {
     /// Ventana pequeña que se está esperando y cuántas veces se ha mirado.
     small: (u64, u32),
     session: Option<Session>,
+    /// Se graba todo el escritorio y no el juego. No se guarda: al volver a abrir Eklypse
+    /// manda la opción de los ajustes.
+    desktop: bool,
     window_open: bool,
     /// El grabador tiene un trabajo entre manos.
     recorder_busy: bool,
@@ -178,6 +200,7 @@ impl Brain {
             dismissed: HashSet::new(),
             small: (0, 0),
             session: None,
+            desktop: false,
             window_open: false,
             recorder_busy: false,
             effects: Vec::new(),
@@ -186,6 +209,10 @@ impl Brain {
         brain.effects.push(Effect::Hotkeys(Some(hotkeys)));
         brain.effects.push(Effect::Tray);
         brain.scan(true);
+        if brain.settings.desktop {
+            let now = brain.profile().capture.automatic;
+            brain.start_desktop(now);
+        }
         brain
     }
 
@@ -244,6 +271,11 @@ impl Brain {
         self.session.as_ref().map(|s| &s.game)
     }
 
+    /// Se está grabando todo el escritorio.
+    pub fn desktop(&self) -> bool {
+        self.desktop
+    }
+
     pub fn recording(&self) -> bool {
         self.session.as_ref().is_some_and(|s| s.recording)
     }
@@ -279,6 +311,15 @@ impl Brain {
     // --- Juego en primer plano ----------------------------------------------
 
     fn focus(&mut self, seen: Option<Sighting>) {
+        if self.desktop {
+            // El juego que haya delante no cambia lo que se graba, pero se cuenta: solo
+            // entonces se enseñan las teclas.
+            let game = seen.filter(big_enough).and_then(|seen| self.recognize(&seen));
+            if let Some(game) = &game {
+                self.remember(game);
+            }
+            return self.set_front(game.is_some());
+        }
         let Some(seen) = seen else { return self.set_front(false) };
         if let Some(session) = &self.session
             && session.pid == seen.pid
@@ -290,14 +331,7 @@ impl Brain {
             }
             return self.set_front(true);
         }
-        let Some(mut game) = self.library.identify(&seen) else {
-            // Java puede ser cualquier cosa: depende del título de cada ventana.
-            if !seen.exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("javaw")) {
-                self.dismissed.insert(seen.exe);
-            }
-            return self.set_front(false);
-        };
-        self.settings.apply(&mut game);
+        let Some(game) = self.recognize(&seen) else { return self.set_front(false) };
         if !big_enough(&seen) {
             let looks = if self.small.0 == seen.window { self.small.1 + 1 } else { 1 };
             self.small = (seen.window, looks);
@@ -312,6 +346,19 @@ impl Brain {
         self.start_session(game, &seen);
     }
 
+    /// ¿Qué juego es? Si no es ninguno, se apunta para no volver a mirarlo.
+    fn recognize(&mut self, seen: &Sighting) -> Option<Game> {
+        let Some(mut game) = self.library.identify(seen) else {
+            // Java puede ser cualquier cosa: depende del título de cada ventana.
+            if !seen.exe.file_stem().is_some_and(|s| s.eq_ignore_ascii_case("javaw")) {
+                self.dismissed.insert(seen.exe.clone());
+            }
+            return None;
+        };
+        self.settings.apply(&mut game);
+        Some(game)
+    }
+
     fn set_window(&mut self, window: u64) {
         if let Some(session) = &mut self.session {
             session.window = window;
@@ -323,7 +370,7 @@ impl Brain {
 
     fn set_front(&mut self, front: bool) {
         let Some(session) = &mut self.session else { return };
-        if !front {
+        if !front && !self.desktop {
             // Si alguna vez Windows no avisara de la vuelta al juego, la captura se
             // quedaría parada sin que nadie lo notase. Mirarlo no cuesta nada.
             self.effects.push(Effect::LookAgain(LOOK_AGAIN));
@@ -344,30 +391,46 @@ impl Brain {
             self.illustrate(vec![game.clone()]);
         }
         self.effects.push(Effect::WatchProcess(seen.pid));
-        self.session = Some(Session {
-            game,
-            window: seen.window,
-            pid: seen.pid,
-            phase: Phase::Starting,
-            front: true,
-            paused: false,
-            video: None,
-            buffer: BufferStatus::default(),
-            recording: false,
-            problem: None,
-            crashes: 0,
-            greeted: false,
-        });
+        self.session = Some(Session::new(game, seen.window, seen.pid));
         // El perfil puede cambiar con el juego, y sus atajos con él.
         if prefs.profile.is_some() {
             self.profile_changed();
         }
-        if prefs.capture.unwrap_or(self.profile().capture.automatic) {
+        self.begin(prefs.capture.unwrap_or(self.profile().capture.automatic));
+    }
+
+    /// Empieza a capturar, o se queda en pausa hasta que se pida.
+    fn begin(&mut self, now: bool) {
+        if now {
             self.send_job();
         } else if let Some(session) = &mut self.session {
             session.paused = true;
         }
         self.refresh_phase();
+    }
+
+    /// Cambia entre grabar el juego y grabar todo el escritorio.
+    fn set_desktop(&mut self, on: bool) {
+        if self.desktop == on {
+            return;
+        }
+        self.end_session();
+        if on {
+            return self.start_desktop(true);
+        }
+        self.desktop = false;
+        // Puede haber un juego delante ahora mismo.
+        self.effects.push(Effect::LookAgain(Duration::ZERO));
+        self.changed();
+    }
+
+    fn start_desktop(&mut self, now: bool) {
+        self.desktop = true;
+        let game = Game::desktop();
+        // El fondo de pantalla hace de carátula, y puede no ser el de la última vez.
+        self.illustrate(vec![game.clone()]);
+        self.session = Some(Session { front: false, ..Session::new(game, 0, 0) });
+        self.begin(now);
     }
 
     fn end_session(&mut self) {
@@ -391,6 +454,7 @@ impl Brain {
         let root = profile.storage.folder.clone().unwrap_or_else(Paths::default_clips);
         let mut capture = profile.capture.clone();
         capture.seconds = self.seconds();
+        let audio = profile.audio.now(self.desktop);
         let job = Job {
             window: session.window,
             pid: session.pid,
@@ -399,7 +463,7 @@ impl Brain {
             profile: profile.name.clone(),
             lang: Lang::current(),
             capture,
-            audio: profile.audio.clone(),
+            audio,
             folder: clip::folder_for(&root, profile.storage.by_game, &session.game.name),
             template: profile.storage.template.clone(),
             cache: self.paths.cache.clone(),
@@ -575,6 +639,7 @@ impl Brain {
             Request::SaveClip => self.act(Action::Save),
             Request::SetPaused(paused) => self.set_paused(paused),
             Request::SetRecording(on) => self.set_recording(on),
+            Request::SetDesktop(on) => self.set_desktop(on),
             Request::PutProfile(mut profile) => {
                 profile.sanitize();
                 if profile.id.is_empty() {
@@ -655,6 +720,10 @@ impl Brain {
         if old.games != self.settings.games {
             self.profile_changed();
         }
+        // Lo que se elige para siempre vale desde ya.
+        if self.settings.desktop != old.desktop {
+            self.set_desktop(self.settings.desktop);
+        }
         self.push_snapshot();
     }
 
@@ -715,6 +784,13 @@ impl Brain {
     fn library_reply(&mut self, reply: LibraryReply) {
         match reply {
             LibraryReply::Found(games) => self.set_library(games),
+            // No es un juego: ni va en la lista ni hace falta recordarlo.
+            LibraryReply::Ready(game) if game.is_desktop() => {
+                if let Some(session) = self.session.as_mut().filter(|s| s.game.is_desktop()) {
+                    session.game = *game;
+                    self.changed();
+                }
+            }
             LibraryReply::Ready(game) => {
                 if let Some(manual) = self.settings.manual.iter_mut().find(|g| g.id == game.id) {
                     *manual = (*game).clone();
@@ -769,7 +845,7 @@ impl Brain {
             session.phase = match () {
                 () if session.problem.is_some() && !busy => Phase::Failed,
                 () if session.paused => Phase::Paused,
-                () if !session.front => Phase::Away,
+                () if !session.front && !self.desktop => Phase::Away,
                 () if session.video.is_some() => Phase::Capturing,
                 () => Phase::Starting,
             };
@@ -784,11 +860,13 @@ impl Brain {
 
     fn status(&self) -> Status {
         let Some(s) = &self.session else {
-            return Status { capacity: self.seconds(), ..Status::default() };
+            let (capacity, desktop) = (self.seconds(), self.desktop);
+            return Status { capacity, desktop, ..Status::default() };
         };
         Status {
             phase: s.phase,
             game: Some(s.game.clone()),
+            desktop: self.desktop,
             pid: s.pid,
             capacity: self.seconds(),
             buffer: s.buffer.clone(),
@@ -991,6 +1069,66 @@ mod tests {
         assert!(b.orders(hades((1920, 1080))).is_empty(), "este juego no se captura");
         assert_eq!(b.brain.phase(), Phase::Paused);
         assert!(matches!(b.orders(Input::Do(Action::Pause))[..], [Order::Start(_)]));
+    }
+
+    #[test]
+    fn todo_el_escritorio_hasta_que_se_cierre() {
+        let mut b = Bench::new("escritorio");
+        b.send(hades((1920, 1080)));
+        let desktop = |on| Input::FromWindow(Request::SetDesktop(on));
+        let orders = b.orders(desktop(true));
+        let [Order::Stop, Order::Start(job), Order::Foreground(false)] = &orders[..] else {
+            panic!("{orders:?}")
+        };
+        assert!(job.is_desktop() && job.game == T::Desktop.s());
+        assert!(!job.audio.game && job.audio.others, "se oye el equipo, no un juego");
+        b.send(live());
+        assert_eq!(b.brain.phase(), Phase::Capturing);
+
+        // Los juegos van y vienen sin que cambie lo que se graba.
+        assert_eq!(b.orders(hades((1920, 1080))), [Order::Foreground(true)]);
+        assert!(b.orders(Input::GameClosed(70)).is_empty());
+        assert_eq!(b.send(notepad()), [Effect::Recorder(Order::Foreground(false)), Effect::Tray]);
+        assert_eq!(b.brain.phase(), Phase::Capturing, "nunca está en segundo plano");
+        assert!(b.orders(desktop(true)).is_empty(), "ya estaba");
+
+        // El fondo de pantalla llega como una carátula, pero no es un juego más.
+        let picture = Game { cover: Some("fondo.jpg".into()), ..Game::desktop() };
+        b.send(Input::Library(LibraryReply::Ready(Box::new(picture))));
+        assert!(b.brain.game().unwrap().cover.is_some());
+        assert_eq!(b.brain.library.games().len(), 1);
+
+        let effects = b.send(desktop(false));
+        assert!(effects.contains(&Effect::Recorder(Order::Stop)));
+        assert!(effects.contains(&Effect::LookAgain(Duration::ZERO)));
+        assert_eq!(b.brain.phase(), Phase::Idle);
+        assert!(matches!(b.orders(hades((1920, 1080)))[..], [Order::Start(_)]));
+
+        b.send(desktop(true));
+        let again = Brain::new(b.brain.paths.clone(), "es-ES".into());
+        assert!(!again.desktop(), "al volver a abrirlo, otra vez los juegos");
+    }
+
+    #[test]
+    fn todo_el_escritorio_siempre() {
+        let mut b = Bench::new("escritorio-fijo");
+        let settings = Settings { desktop: true, ..b.brain.settings.clone() };
+        let put = |s: &Settings| Input::FromWindow(Request::PutSettings(Box::new(s.clone())));
+        assert!(
+            matches!(&b.orders(put(&settings))[..], [Order::Start(job), ..] if job.is_desktop())
+        );
+        let starts = |brain: &mut Brain| {
+            let is = |e: &Effect| matches!(e, Effect::Recorder(Order::Start(_)));
+            brain.take().iter().any(is)
+        };
+        let mut again = Brain::new(b.brain.paths.clone(), "es-ES".into());
+        assert!(again.desktop() && starts(&mut again));
+
+        // Quitarlo también vale desde ya.
+        assert_eq!(b.orders(put(&Settings { desktop: false, ..settings })), [Order::Stop]);
+        assert!(!b.brain.desktop());
+        let again = Brain::new(b.brain.paths.clone(), "es-ES".into());
+        assert!(!again.desktop());
     }
 
     #[test]

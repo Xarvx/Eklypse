@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::i18n::T;
 use crate::palette::CoverColors;
 
 /// De dónde sabemos que esto es un juego.
@@ -65,7 +66,20 @@ pub struct Game {
     pub colors: Option<CoverColors>,
 }
 
+/// Identificador del escritorio, que ocupa el lugar del juego cuando se graba entero.
+pub const DESKTOP: &str = "desktop";
+
 impl Game {
+    /// El escritorio entero, como si fuera un juego más.
+    pub fn desktop() -> Self {
+        let name = T::Desktop.s();
+        Self { id: DESKTOP.into(), ..Self::new(Origin::Windows, DESKTOP, name) }
+    }
+
+    pub fn is_desktop(&self) -> bool {
+        self.id == DESKTOP
+    }
+
     pub fn new(origin: Origin, key: &str, name: impl Into<String>) -> Self {
         let prefix = match origin {
             Origin::Steam => "steam",

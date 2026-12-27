@@ -146,14 +146,19 @@ pub fn toggle(ui: &mut Ui, on: &mut bool) -> Response {
 /// luna. Con una explicación para cuando está encendido y otra para apagado.
 /// Devuelve si ha cambiado.
 pub fn sun(ui: &mut Ui, words: &str, on: &mut bool, tips: [&str; 2]) -> bool {
+    let clicked = lit(ui, words, *on).on_hover_text(tips[usize::from(!*on)]).clicked();
+    *on ^= clicked;
+    clicked
+}
+
+/// Un nombre con su sol, que luce o está tapado.
+pub fn lit(ui: &mut Ui, words: &str, on: bool) -> Response {
     let skin = Skin::of(ui);
     let galley = ui.painter().layout_no_wrap(words.into(), body(14.5), Color32::PLACEHOLDER);
     let size = vec2(galley.size().x + 35.0, HEIGHT);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let clicked = response.clicked();
-    *on ^= clicked;
     let near = hover(ui, &response);
-    let t = ui.ctx().animate_bool_with_time(response.id.with("on"), *on, skin.quick * 1.6);
+    let t = ui.ctx().animate_bool_with_time(response.id.with("on"), on, skin.quick * 1.6);
     let ground = mix(skin.ground, skin.hover, near);
     let painter = ui.painter();
     painter.rect_filled(rect, ROUND, ground);
@@ -168,9 +173,7 @@ pub fn sun(ui: &mut Ui, words: &str, on: &mut bool, tips: [&str; 2]) -> bool {
     let at = pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0);
     painter.galley(at, galley, ink);
     focus_ring(ui, &response, rect);
-    let tip = if *on { tips[0] } else { tips[1] };
-    response.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip);
-    clicked
+    response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 /// Nivel de un sonido, con una marca donde empieza a oírse bien. De 0 a 1.

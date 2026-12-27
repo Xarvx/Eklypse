@@ -148,13 +148,8 @@ impl IAudioSessionNotification_Impl for Bell_Impl {
 }
 
 impl Outputs {
-    pub fn new() -> Result<Self> {
-        Ok(Self { all: enumerator()?, list: Vec::new(), news: Arc::default() })
-    }
-
-    /// Alguien ha abierto el sonido desde la última vez que se preguntó.
-    pub fn news(&self) -> bool {
-        self.news.swap(false, Ordering::Relaxed)
+    pub fn new(news: Arc<AtomicBool>) -> Result<Self> {
+        Ok(Self { all: enumerator()?, list: Vec::new(), news })
     }
 
     /// Busca altavoces enchufados o quitados. Dice si ha cambiado algo.

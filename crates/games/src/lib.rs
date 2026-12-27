@@ -20,7 +20,15 @@ pub use library::{Library, Sighting, inside};
 pub use stores::scan;
 
 #[cfg(windows)]
+pub use win::desk::wallpaper;
+#[cfg(windows)]
 pub use win::process::{foreground, sighting};
+
+/// Fuera de Windows aún no se sabe cuál es.
+#[cfg(not(windows))]
+pub fn wallpaper() -> Option<std::path::PathBuf> {
+    None
+}
 
 /// Nombre de un programa para enseñarlo: el que él mismo dice o, si calla, el de
 /// su archivo.

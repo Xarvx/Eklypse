@@ -5,11 +5,13 @@
 //! Las llamadas no llegan, y hay que sacarlas de otra manera: ver `split`.
 
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
 use std::thread::{self, Thread};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
+use eklypse_core::profile;
 
 use super::Runtime;
 use super::apps::{Processes, Sound};
@@ -28,13 +30,39 @@ const OVER: Duration = Duration::from_secs(3);
 /// Lo que tarda, como mucho, quien mezcla en soltar un flujo que ya no hace falta.
 const RELEASE: Duration = Duration::from_millis(60);
 
+/// Los programas que hay que tener localizados.
+#[derive(Default)]
+pub struct Wanted {
+    pub apps: Vec<String>,
+    /// También todos los demás que suenen, menos los de `off`.
+    pub others: bool,
+    pub off: Vec<String>,
+    /// El juego se escucha por su lado.
+    pub game: bool,
+}
+
+impl Wanted {
+    fn is_empty(&self) -> bool {
+        self.apps.is_empty() && !self.others
+    }
+
+    fn has(&self, voice: &profile::Voice) -> bool {
+        match voice {
+            profile::Voice::App(exe) => self.apps.contains(exe),
+            profile::Voice::Others => self.others,
+            _ => false,
+        }
+    }
+}
+
 /// Encargos.
 pub enum Ask {
     /// Abrir un flujo y entregarlo con este número.
     Open(u32, Input),
-    /// Programas que hay que tener localizados a partir de ahora, y si también se
-    /// escucha el juego.
-    Apps(Vec<String>, bool),
+    /// Buscar estos programas a partir de ahora.
+    Apps(Wanted),
+    /// Alguien más ha abierto el sonido.
+    News,
     /// Se han cerrado todos los flujos. No buscar más hasta que se vuelvan a pedir.
     Rest,
     /// El flujo de este proceso se ha roto.
@@ -45,13 +73,13 @@ pub enum Ask {
 
 pub enum Find {
     Opened(u32, Result<Stream>),
-    /// Un programa elegido, con su proceso.
-    App(String, u32, Stream),
+    /// Un programa que se tiene que oír, con su proceso.
+    App(profile::Voice, u32, Stream),
     /// Ese proceso ya no hay que escucharlo.
     Gone(u32),
     /// Ese programa está en una llamada. Por los mismos altavoces suenan también esos
-    /// procesos elegidos.
-    Call(String, Vec<u32>, Box<Call>),
+    /// procesos, que se escuchan aparte.
+    Call(profile::Voice, Vec<u32>, Box<Call>),
     /// Ahora los elegidos que suenan por ellos son estos.
     Around(Vec<u32>),
     /// Y también este otro, que nadie ha elegido.
@@ -61,9 +89,9 @@ pub enum Find {
     Hung,
 }
 
-/// Un programa elegido que está abierto.
+/// Un programa que se escucha.
 struct App {
-    exe: String,
+    voice: profile::Voice,
     pid: u32,
     /// Lo que va llegando de él, y lo que había llegado en la vuelta anterior.
     peak: Arc<Peak>,
@@ -85,7 +113,7 @@ struct Voice {
 
 /// La llamada que se está escuchando.
 struct Talk {
-    exe: String,
+    voice: profile::Voice,
     pid: u32,
     output: Arc<str>,
     /// Quién más suena por esos altavoces: los elegidos y los demás.
@@ -100,13 +128,13 @@ struct Scout {
     /// Hilo que recoge lo que se encuentra.
     reader: Thread,
     game: u32,
-    /// El juego se escucha aparte. Si no, es uno más.
-    playing: bool,
-    wanted: Vec<String>,
+    wanted: Wanted,
     apps: Vec<App>,
     /// Se han cerrado los flujos durante una pausa.
     resting: bool,
     outputs: Option<Outputs>,
+    /// El timbre de los altavoces, que atiende quien mezcla.
+    bell: Arc<AtomicBool>,
     voices: Vec<Voice>,
     talk: Option<Talk>,
     look: Instant,
@@ -115,7 +143,13 @@ struct Scout {
 
 /// Atiende encargos hasta que no quede nadie que los haga. Mientras no haya que
 /// buscar ningún programa, duerme.
-pub fn run(asks: &Receiver<Ask>, finds: Sender<Find>, reader: Thread, game: u32) {
+pub fn run(
+    asks: &Receiver<Ask>,
+    finds: Sender<Find>,
+    reader: Thread,
+    game: u32,
+    bell: Arc<AtomicBool>,
+) {
     let _runtime = match Runtime::start() {
         Ok(runtime) => runtime,
         Err(e) => return log::error!("no se puede abrir el sonido: {e}"),
@@ -124,11 +158,11 @@ pub fn run(asks: &Receiver<Ask>, finds: Sender<Find>, reader: Thread, game: u32)
         finds,
         reader,
         game,
-        playing: false,
-        wanted: Vec::new(),
+        wanted: Wanted::default(),
         apps: Vec::new(),
         resting: false,
         outputs: None,
+        bell,
         voices: Vec::new(),
         talk: None,
         look: Instant::now(),
@@ -163,25 +197,32 @@ impl Scout {
                 }
                 self.tell(Find::Opened(ticket, Stream::open(&input)));
             }
+            // Si no hay que buscar a nadie, tampoco importa quién haya llegado.
+            Ask::News if self.wanted.is_empty() => {}
+            Ask::News => {
+                if let Err(e) = self.search(true) {
+                    log::debug!("no se pudieron buscar los programas: {e:#}");
+                }
+            }
             Ask::Lost(pid) => self.apps.retain(|app| app.pid != pid),
             Ask::Cut => {
                 self.forget();
                 self.look = Instant::now();
             }
             Ask::Rest => {
-                self.wanted.clear();
+                self.wanted = Wanted::default();
                 self.resting = true;
             }
-            Ask::Apps(list, game) => {
-                self.apps.retain(|app| list.contains(&app.exe));
-                self.talk = self.talk.take().filter(|talk| list.contains(&talk.exe));
-                (self.wanted, self.playing) = (list, game);
+            Ask::Apps(wanted) => {
+                self.apps.retain(|app| wanted.has(&app.voice));
+                self.talk = self.talk.take().filter(|talk| wanted.has(&talk.voice));
+                self.wanted = wanted;
                 self.look = Instant::now();
                 // Lo normal es que sigan siendo los mismos: buscarlos antes de abrirlos
                 // dejaría un hueco el doble de largo.
                 if std::mem::take(&mut self.resting) {
                     for app in std::mem::take(&mut self.apps) {
-                        self.open(app.exe, app.pid);
+                        self.open(app.voice, app.pid);
                     }
                     self.call();
                 }
@@ -209,17 +250,17 @@ impl Scout {
     }
 
     /// Empieza a escuchar un programa. Dice si se ha podido.
-    fn open(&mut self, exe: String, pid: u32) -> bool {
+    fn open(&mut self, voice: profile::Voice, pid: u32) -> bool {
         self.free(pid);
         match Stream::open(&Input::Process(pid)) {
             Ok(stream) => {
                 let peak = stream.peak.clone();
-                self.tell(Find::App(exe.clone(), pid, stream));
-                self.apps.push(App { exe, pid, peak, before: 0.0 });
+                self.tell(Find::App(voice.clone(), pid, stream));
+                self.apps.push(App { voice, pid, peak, before: 0.0 });
                 true
             }
             Err(e) => {
-                log::debug!("{exe} no se deja escuchar: {e:#}");
+                log::debug!("el proceso {pid} no se deja escuchar ({voice:?}): {e:#}");
                 false
             }
         }
@@ -227,12 +268,10 @@ impl Scout {
 
     fn watch(&mut self) {
         let now = Instant::now();
-        let news = self.outputs.as_ref().is_some_and(Outputs::news);
-        if news || now >= self.look {
-            self.look = now + LOOK;
-            if let Err(e) = self.search(news) {
-                log::debug!("no se pudieron buscar los programas: {e:#}");
-            }
+        if now >= self.look
+            && let Err(e) = self.search(false)
+        {
+            log::debug!("no se pudieron buscar los programas: {e:#}");
         }
         if now >= self.check {
             self.check = now + if self.listen() { CHECK } else { CALM };
@@ -241,10 +280,11 @@ impl Scout {
 
     /// Busca los programas elegidos y quién suena. `news` si hay alguien nuevo.
     fn search(&mut self, news: bool) -> Result<()> {
+        self.look = Instant::now() + LOOK;
         let table = Processes::now()?;
         let mut outputs = match self.outputs.take() {
             Some(outputs) => outputs,
-            None => Outputs::new()?,
+            None => Outputs::new(self.bell.clone())?,
         };
         if outputs.look()? || news {
             let voice = |session| {
@@ -254,24 +294,31 @@ impl Scout {
             self.voices = outputs.sessions().into_iter().map(voice).collect();
         }
         self.outputs = Some(outputs);
-        let sounding = || self.voices.iter().map(|v| v.session.pid).collect();
-        let found = table.targets(&self.wanted, self.game, sounding);
-        let known = |list: &[App], (exe, pid): &(String, u32)| {
-            list.iter().any(|app| app.pid == *pid && app.exe == *exe)
+        let found = self.targets(&table);
+        let same = |app: &App, (voice, pid): &(profile::Voice, u32)| {
+            app.pid == *pid && app.voice == *voice
         };
+        let mut gone = false;
         for app in std::mem::take(&mut self.apps) {
-            if found.iter().any(|(exe, pid)| app.pid == *pid && app.exe == *exe) {
+            if found.iter().any(|target| same(&app, target)) {
                 self.apps.push(app);
             } else {
                 self.tell(Find::Gone(app.pid));
+                gone = true;
             }
         }
-        for target in found {
-            if !known(&self.apps, &target) && self.open(target.0.clone(), target.1) {
-                log::info!("también se oye {}", target.0);
+        let new = found.into_iter().filter(|t| !self.apps.iter().any(|app| same(app, t)));
+        let new: Vec<_> = new.collect();
+        if gone && !new.is_empty() {
+            // Puede ser el mismo proceso, y Windows no permite escucharlo dos veces.
+            thread::sleep(RELEASE);
+        }
+        for (voice, pid) in new {
+            if self.open(voice.clone(), pid) {
+                log::info!("también se oye el proceso {pid} ({voice:?})");
             }
         }
-        let game = self.playing.then_some(self.game);
+        let game = self.wanted.game.then_some(self.game);
         let ours: Vec<u32> = self.apps.iter().map(|app| app.pid).chain(game).collect();
         let sounding = self.voices.iter().map(|v| v.session.pid);
         let all: Vec<u32> = sounding.chain(ours.iter().copied()).collect();
@@ -284,6 +331,26 @@ impl Scout {
         }
         self.look_around();
         Ok(())
+    }
+
+    /// Qué procesos hay que escuchar, y de parte de quién.
+    fn targets(&self, table: &Processes) -> Vec<(profile::Voice, u32)> {
+        let sounding = || -> Vec<u32> { self.voices.iter().map(|v| v.session.pid).collect() };
+        let chosen = table.targets(&self.wanted.apps, self.game, sounding);
+        let mut out: Vec<_> =
+            chosen.into_iter().map(|(exe, pid)| (profile::Voice::App(exe), pid)).collect();
+        if self.wanted.others {
+            // El juego nunca es uno más: o ya se oye por su lado, o está apagado.
+            let apart = out.iter().map(|(_, pid)| *pid);
+            let apart: Vec<u32> = apart.chain((self.game != 0).then_some(self.game)).collect();
+            let me = table.program(std::process::id());
+            let off: Vec<String> = self.wanted.off.iter().cloned().chain(me).collect();
+            let on = self.voices.iter().filter(|v| v.session.sound() > Sound::Never);
+            let on: Vec<u32> = on.map(|v| v.session.pid).collect();
+            let rest = table.rest(&on, &apart, &off);
+            out.extend(rest.into_iter().map(|pid| (profile::Voice::Others, pid)));
+        }
+        out
     }
 
     /// Quién suena por unos altavoces: los elegidos y los demás.
@@ -343,14 +410,14 @@ impl Scout {
                 }
                 if voice.missing > 1 {
                     voice.missing = 0;
-                    found = Some((app.exe.clone(), app.pid, voice.session.output.clone()));
+                    found = Some((app.voice.clone(), app.pid, voice.session.output.clone()));
                 }
             }
         }
-        if let Some((exe, pid, output)) = found {
-            log::info!("{exe} está en una llamada");
+        if let Some((voice, pid, output)) = found {
+            log::info!("el proceso {pid} está en una llamada ({voice:?})");
             let (around, strangers, heard) = (Vec::new(), Vec::new(), Instant::now());
-            self.talk = Some(Talk { exe, pid, output, around, strangers, heard });
+            self.talk = Some(Talk { voice, pid, output, around, strangers, heard });
             self.call();
         }
         playing
@@ -368,7 +435,7 @@ impl Scout {
             talk.heard = Instant::now();
         }
         if talk.heard.elapsed() > OVER || moved && !on {
-            log::info!("la llamada de {} ha terminado", talk.exe);
+            log::info!("la llamada del proceso {} ha terminado", talk.pid);
             self.talk = None;
             self.tell(Find::Hung);
         } else {
@@ -378,14 +445,14 @@ impl Scout {
 
     /// Abre lo que hace falta para oír la llamada.
     fn call(&mut self) {
-        let Some((exe, output)) = self.talk.as_ref().map(|t| (t.exe.clone(), t.output.clone()))
+        let Some((voice, output)) = self.talk.as_ref().map(|t| (t.voice.clone(), t.output.clone()))
         else {
             return;
         };
         let (around, strangers) = self.who(&output);
         match Call::open(&output, &around, &strangers) {
             Ok(call) => {
-                self.tell(Find::Call(exe, around.clone(), Box::new(call)));
+                self.tell(Find::Call(voice, around.clone(), Box::new(call)));
                 if let Some(talk) = &mut self.talk {
                     (talk.around, talk.strangers) = (around, strangers);
                 }

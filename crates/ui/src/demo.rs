@@ -66,6 +66,16 @@ struct World {
     shape: (f32, f32),
 }
 
+/// Lo que hay de fondo en el escritorio.
+const WALLPAPER: World = World {
+    name: "Escritorio",
+    origin: Origin::Windows,
+    sky: [Rgb(0x12, 0x2A, 0x3F), Rgb(0x6E, 0x9F, 0xA8)],
+    orb: Rgb(0xF7, 0xE7, 0xC4),
+    land: Rgb(0x0D, 0x26, 0x2B),
+    shape: (0.64, 0.11),
+};
+
 const WORLDS: [World; 8] = [
     World {
         name: "Ciudad Brasa",
@@ -176,13 +186,18 @@ fn cover_path(i: usize) -> PathBuf {
 
 fn game(i: usize) -> Game {
     let world = &WORLDS[i];
+    dress(i, world, Game::new(world.origin, world.name, world.name))
+}
+
+/// El escritorio, con su fondo como carátula.
+fn desktop() -> Game {
+    dress(WORLDS.len(), &WALLPAPER, Game::desktop())
+}
+
+fn dress(i: usize, world: &World, game: Game) -> Game {
     let small = paint(world, 100, 150, 0.0);
     let rgba: Vec<u8> = small.pixels().iter().flat_map(|p| p.to_array()).collect();
-    Game {
-        cover: Some(cover_path(i)),
-        colors: palette::extract(&rgba),
-        ..Game::new(world.origin, world.name, world.name)
-    }
+    Game { cover: Some(cover_path(i)), colors: palette::extract(&rgba), ..game }
 }
 
 /// Volumen creíble: calma, un par de golpes y vuelta a la calma.
@@ -199,7 +214,7 @@ fn wave(seed: usize, seconds: f32) -> Vec<u8> {
 }
 
 pub fn furnish(ctx: &Context, app: &mut App) {
-    for (i, world) in WORLDS.iter().enumerate() {
+    for (i, world) in WORLDS.iter().chain([&WALLPAPER]).enumerate() {
         let art = paint(world, 400, 600, 0.0);
         app.shelf.insert(ctx, Picture::Cover(cover_path(i)), Some(art));
     }
@@ -256,11 +271,12 @@ pub fn furnish(ctx: &Context, app: &mut App) {
     }
 }
 
-fn status(phase: Phase, seconds: usize, recording: Option<f32>) -> Status {
+fn status(phase: Phase, seconds: usize, recording: Option<f32>, whole: bool) -> Status {
     let kept = seconds.min(30);
     Status {
         phase,
-        game: Some(game(0)),
+        game: Some(if whole { desktop() } else { game(0) }),
+        desktop: whole,
         pid: 0,
         capacity: 30,
         buffer: BufferStatus {
@@ -295,6 +311,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
         Some("fixed") => first.look.color = ColorSource::Fixed,
         _ => {}
     }
+    let mut whole = demo.page == "desktop";
     let (events, inbox) = channel();
     let (requests, orders) = channel::<Request>();
     let ctx = ctx.clone();
@@ -331,7 +348,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
             ..Snapshot::default()
         };
         let (mut seconds, mut phase, mut recording) = (47, Phase::Capturing, None::<f32>);
-        world.status = status(phase, seconds, recording);
+        world.status = status(phase, seconds, recording, whole);
         let _ = events.send(Event::Snapshot(Box::new(world.clone())));
         loop {
             match orders.recv_timeout(Duration::from_secs(1)) {
@@ -349,6 +366,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
                     phase = if on { Phase::Paused } else { Phase::Capturing };
                 }
                 Ok(Request::SetRecording(on)) => recording = on.then_some(0.0),
+                Ok(Request::SetDesktop(on)) => (whole, seconds) = (on, 0),
                 Ok(Request::PutProfile(profile)) => {
                     match world.profiles.iter_mut().find(|p| p.id == profile.id) {
                         Some(old) => *old = *profile,
@@ -368,7 +386,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
                 }
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            world.status = status(phase, seconds, recording);
+            world.status = status(phase, seconds, recording, whole);
             if events.send(Event::Snapshot(Box::new(world.clone()))).is_err() {
                 return;
             }
@@ -426,7 +444,7 @@ pub fn film(ctx: &Context, app: &mut App, demo: &Demo) {
             let phase = if playing.is_some() { Phase::Capturing } else { Phase::Idle };
             let seconds = if playing.is_some() { 47 + now as usize } else { 0 };
             let game = playing.map(game);
-            app.model.status = Status { game, ..status(phase, seconds, None) };
+            app.model.status = Status { game, ..status(phase, seconds, None, false) };
             9.0
         }
     };
