@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use eklypse_core::game::{Game, Origin};
 use windows_registry::{CURRENT_USER, Key, LOCAL_MACHINE};
 
-use crate::stores::{epic_item, gaming_root, list, riot_product, xbox_config};
+use crate::stores::{self, epic_item, gaming_root, list, riot_product, xbox_config};
 
 pub fn steam_root() -> Option<PathBuf> {
     let path = CURRENT_USER
@@ -57,10 +57,20 @@ fn program_data() -> PathBuf {
 }
 
 fn epic(games: &mut Vec<Game>) {
+    let mut found = std::env::var_os("LOCALAPPDATA").map_or_else(Vec::new, |local| {
+        stores::epic(&Path::new(&local).join("com.epicgames.eglv2"))
+    });
+    // Donde lo guardaba el lanzador anterior.
     let dir = program_data().join(r"Epic\EpicGamesLauncher\Data\Manifests");
-    let items = list(&dir, "item").into_iter().filter_map(|p| fs::read_to_string(p).ok());
-    let found = items.filter_map(|t| epic_item(&t));
-    games.extend(found.filter(|g| g.dir.as_deref().is_some_and(Path::is_dir)));
+    for path in list(&dir, "item") {
+        if let Some(game) = fs::read_to_string(path).ok().and_then(|t| epic_item(&t))
+            && game.dir.as_deref().is_some_and(Path::is_dir)
+            && !found.iter().any(|known| known.id == game.id || known.dir == game.dir)
+        {
+            found.push(game);
+        }
+    }
+    games.append(&mut found);
 }
 
 fn gog(games: &mut Vec<Game>) {

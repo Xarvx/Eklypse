@@ -16,7 +16,7 @@ mod vdf;
 mod win;
 
 pub use cover::{COVER_SIZE, illustrate, import};
-pub use library::{Library, Sighting};
+pub use library::{Library, Sighting, inside};
 pub use stores::scan;
 
 #[cfg(windows)]

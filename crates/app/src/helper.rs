@@ -68,7 +68,12 @@ fn merge(found: Vec<Game>, known: Vec<Game>) -> Vec<Game> {
             && g.exe.as_deref().is_some_and(std::path::Path::is_file)
     });
     for game in loose {
-        if !out.iter().any(|g| g.id == game.id) {
+        // Uno que se reconoció suelto puede ser ahora de una tienda.
+        let same = |g: &Game| {
+            let ours = g.dir.as_deref().zip(game.exe.as_deref());
+            g.id == game.id || ours.is_some_and(|(dir, exe)| eklypse_games::inside(exe, dir))
+        };
+        if !out.iter().any(same) {
             out.push(game);
         }
     }
@@ -94,6 +99,10 @@ mod tests {
             Game { exe: std::env::current_exe().ok(), ..Game::new(Origin::Engine, "y", "Y") };
         let old_store = Game::new(Origin::Epic, "z", "Desinstalado");
         let all = merge(vec![steam], vec![known.clone(), gone, here.clone(), old_store]);
-        assert_eq!(all, [known, here]);
+        assert_eq!(all, [known, here.clone()]);
+        // El mismo programa, ahora que se sabe de qué tienda es.
+        let dir = here.exe.as_ref().and_then(|exe| exe.parent()).map(Into::into);
+        let store = Game { dir, ..Game::new(Origin::Epic, "y", "Y de verdad") };
+        assert_eq!(merge(vec![store.clone()], vec![here]), [store]);
     }
 }

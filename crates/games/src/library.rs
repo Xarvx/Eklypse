@@ -38,6 +38,11 @@ fn normal(path: &Path) -> String {
     out
 }
 
+/// Si un archivo está en una carpeta, sin importar cómo estén escritas las rutas.
+pub fn inside(file: &Path, dir: &Path) -> bool {
+    normal(file).starts_with(&normal(dir))
+}
+
 impl Library {
     /// Los juegos de `manual` mandan sobre los de las tiendas.
     pub fn new(mut found: Vec<Game>, manual: &[Game]) -> Self {

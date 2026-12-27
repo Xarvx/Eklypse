@@ -6,8 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use eklypse_core::game::{Game, Origin};
+use serde_json::Value;
 
-use crate::{known, vdf};
+use crate::{engine, known, vdf};
 
 /// Todos los juegos instalados. Tarda unos milisegundos con el disco en caché.
 pub fn scan() -> Vec<Game> {
@@ -100,10 +101,79 @@ pub(crate) fn list(dir: &Path, extension: &str) -> Vec<PathBuf> {
         .collect()
 }
 
-/// Manifiesto de Epic, en JSON.
+fn json(path: &Path) -> Value {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    serde_json::from_str(&text).unwrap_or_default()
+}
+
+fn text<'a>(from: &'a Value, key: &str) -> Option<&'a str> {
+    from[key].as_str().filter(|s| !s.is_empty())
+}
+
+/// Los juegos del lanzador de Epic, a partir de la carpeta donde guarda sus datos.
+///
+/// El de ahora apunta cada instalación en un diario, y de cada una vale lo último
+/// que diga. El nombre y la carátula están en lo que ya ha descargado de su tienda.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn epic(root: &Path) -> Vec<Game> {
+    let journal = fs::read_to_string(root.join("installations.jsonl")).unwrap_or_default();
+    let mut installed: Vec<Value> = Vec::new();
+    for line in journal.lines().filter_map(|line| serde_json::from_str::<Value>(line).ok()) {
+        // La primera línea solo habla del propio diario.
+        let Some(id) = text(&line, "installationId") else { continue };
+        match installed.iter_mut().find(|old| text(old, "installationId") == Some(id)) {
+            Some(old) => *old = line,
+            None => installed.push(line),
+        }
+    }
+    if installed.is_empty() {
+        return Vec::new();
+    }
+    let catalog = json(&root.join("cache/prod/catalog-cache.json"));
+    installed.iter().filter_map(|this| epic_game(root, this, &catalog["items"])).collect()
+}
+
+fn epic_game(root: &Path, this: &Value, catalog: &Value) -> Option<Game> {
+    // Sin versión es una descarga a medias, y «ue» es el propio Unreal Engine.
+    if text(this, "version").is_none() || this["namespace"] == "ue" {
+        return None;
+    }
+    let item = &catalog[text(this, "itemId")?]["item"];
+    if item.is_object() {
+        let mut kinds = item["categories"].as_array().into_iter().flatten();
+        let addon = !item["mainGameItem"].is_null();
+        if addon || !kinds.any(|kind| kind["path"] == "games") {
+            return None;
+        }
+    }
+    let dir = PathBuf::from(text(this, "dir")?);
+    let exe = text(this, "launchExecutable").map(|exe| dir.join(exe));
+    // De un juego desinstalado puede quedar la carpeta, pero no el programa.
+    if !exe.as_deref().map_or(dir.is_dir(), Path::is_file) {
+        return None;
+    }
+    let old = format!("import-scan/v1-items/{}.item", text(this, "installationId")?);
+    let name = match text(item, "title") {
+        Some(title) => title.to_owned(),
+        None => match text(&json(&root.join(old)), "DisplayName") {
+            Some(name) => name.to_owned(),
+            None => engine::tidy(dir.file_name()?.to_str()?),
+        },
+    };
+    let mut pictures = item["keyImages"].as_array().into_iter().flatten();
+    let tall = pictures.find(|p| p["type"] == "DieselGameBoxTall").and_then(|p| text(p, "md5"));
+    let cover = tall
+        .filter(|code| code.bytes().all(|b| b.is_ascii_hexdigit()))
+        .map(|code| root.join("images").join(format!("{code}.jpg")))
+        .filter(|picture| picture.is_file());
+    let key = text(this, "artifactId").or_else(|| text(this, "itemId"))?;
+    Some(Game { dir: Some(dir), exe, cover, ..Game::new(Origin::Epic, key, name) })
+}
+
+/// Manifiesto del lanzador antiguo de Epic, en JSON.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub(crate) fn epic_item(text: &str) -> Option<Game> {
-    let item: serde_json::Value = serde_json::from_str(text).ok()?;
+    let item: Value = serde_json::from_str(text).ok()?;
     let text = |key: &str| item.get(key).and_then(|v| v.as_str()).filter(|s| !s.is_empty());
     let app = text("AppName")?;
     // Los complementos y el propio Unreal Engine también tienen manifiesto.
@@ -243,6 +313,81 @@ mod tests {
         assert_eq!(games[1].id, "steam-1145350");
         assert_eq!(games[1].cover.as_deref(), Some(cover.as_path()));
         assert_eq!(games[0].cover, None);
+    }
+
+    #[test]
+    fn el_diario_de_epic() {
+        let root = std::env::temp_dir().join(format!("ek-epic-{}", std::process::id()));
+        let games = root.join("juegos");
+        for dir in ["cache/prod", "images", "import-scan/v1-items"] {
+            fs::create_dir_all(root.join(dir)).unwrap();
+        }
+        for folder in
+            ["Uno", "Dos", "Actualizando", "SinCatalogo", "Complemento", "Motor", "Programa"]
+        {
+            let exe = games.join(folder).join("bin/juego.exe");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::write(exe, "").unwrap();
+        }
+        let line = |id: &str, folder: &str, more: Value| {
+            let mut line = serde_json::json!({
+                "installationId": id, "complete": true, "dir": games.join(folder),
+                "namespace": "n", "itemId": format!("item-{id}"), "artifactId": format!("App {id}"),
+                "version": "1.0", "launchExecutable": "bin/juego.exe",
+            });
+            line.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            line.to_string()
+        };
+        let none = serde_json::json!({});
+        let journal = [
+            r#"{"version":1,"entries":12}"#.to_owned(),
+            line("a", "Otra carpeta", none.clone()),
+            line("b", "Dos", none.clone()),
+            line("a", "Uno", none.clone()),
+            line("c", "Actualizando", serde_json::json!({"complete": false})),
+            line("d", "Descargando", serde_json::json!({"complete": false, "version": null})),
+            line("e", "SinCatalogo", none.clone()),
+            line("f", "Complemento", none.clone()),
+            line("g", "Motor", serde_json::json!({"namespace": "ue"})),
+            line("h", "Desinstalado", none.clone()),
+            line("i", "Programa", none),
+            "a medio escri".into(),
+        ];
+        fs::write(root.join("installations.jsonl"), journal.join("\n")).unwrap();
+        let item = |title: &str, path: &str, main: Value| {
+            serde_json::json!({"item": {
+                "title": title, "categories": [{"path": path}], "mainGameItem": main,
+                "keyImages": [{"type": "Otra", "md5": "00"}, {"type": "DieselGameBoxTall", "md5": "ab12"}],
+            }})
+        };
+        let catalog = serde_json::json!({"items": {
+            "item-a": item("Juego Uno", "games", Value::Null),
+            "item-b": item("Juego Dos", "games", Value::Null),
+            "item-c": item("Con parche", "games", Value::Null),
+            "item-f": item("Mapa extra", "games", serde_json::json!({"id": "item-a"})),
+            "item-h": item("Ya no está", "games", Value::Null),
+            "item-i": item("Una utilidad", "software", Value::Null),
+        }});
+        fs::write(root.join("cache/prod/catalog-cache.json"), catalog.to_string()).unwrap();
+        let before = epic(&root);
+        fs::write(root.join("images/ab12.jpg"), "").unwrap();
+        let found = epic(&root);
+        fs::remove_dir_all(&root).unwrap();
+
+        let names: Vec<_> = found.iter().map(|g| (&*g.id, &*g.name)).collect();
+        assert_eq!(
+            names,
+            [
+                ("epic-app-a", "Juego Uno"),
+                ("epic-app-b", "Juego Dos"),
+                ("epic-app-c", "Con parche"),
+                ("epic-app-e", "Sin Catalogo"),
+            ]
+        );
+        assert_eq!(found[0].dir, Some(games.join("Uno")), "vale lo último que dice");
+        assert_eq!(found[0].cover, Some(root.join("images").join("ab12.jpg")));
+        assert!(before[0].cover.is_none() && found[3].cover.is_none());
+        assert!(epic(&root).is_empty(), "sin lanzador no hay nada que leer");
     }
 
     #[test]
