@@ -11,6 +11,8 @@
 //! disco=si cambio=si salida=carpeta conservar=si comprobar=archivo`
 //!
 //! `metodo=ventana oculta=si` deja la ventana detrás de las demás, sin estorbar.
+//! `esconde=si` la encoge un momento hasta no dejar nada que grabar y luego la
+//! cambia por otra igual, como hacen algunos juegos: la captura debe seguir sola.
 //!
 //! Con `juego=Nombre.exe` graba la ventana de un programa que ya esté abierto,
 //! sin abrir nada ni molestarle, y cuenta qué ha sido de cada imagen.
@@ -95,30 +97,34 @@ mod stage {
             let big = std::env::args().any(|a| a == "grande");
             let (wide, tall) = if big { (1920, 1080) } else { (1280, 720) };
             let quiet = if active { WINDOW_EX_STYLE(0) } else { WS_EX_NOACTIVATE };
-            let window = CreateWindowExW(
-                quiet | kind,
-                w!("EklypseBanco"),
-                w!("Banco de Eklypse"),
-                WS_POPUP,
-                if active { 0 } else { 160 },
-                if active { 0 } else { 120 },
-                wide,
-                tall,
-                None,
-                None,
-                Some(instance.into()),
-                None,
-            )?;
-            if hidden {
-                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
-                SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, flags)?;
-            }
-            let _ = ShowWindow(window, if active { SW_SHOW } else { SW_SHOWNOACTIVATE });
-            if active {
-                let _ = SetForegroundWindow(window);
-            }
-            println!("{}", window.0 as usize);
-            std::io::stdout().flush()?;
+            let open = || -> Result<HWND> {
+                let window = CreateWindowExW(
+                    quiet | kind,
+                    w!("EklypseBanco"),
+                    w!("Banco de Eklypse"),
+                    WS_POPUP,
+                    if active { 0 } else { 160 },
+                    if active { 0 } else { 120 },
+                    wide,
+                    tall,
+                    None,
+                    None,
+                    Some(instance.into()),
+                    None,
+                )?;
+                if hidden {
+                    let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW;
+                    SetWindowPos(window, Some(HWND_BOTTOM), 0, 0, 0, 0, flags)?;
+                }
+                let _ = ShowWindow(window, if active { SW_SHOW } else { SW_SHOWNOACTIVATE });
+                if active {
+                    let _ = SetForegroundWindow(window);
+                }
+                println!("{}", window.0 as usize);
+                std::io::stdout().flush()?;
+                Ok(window)
+            };
+            let mut window = open()?;
             std::thread::spawn(move || {
                 // Un tono de 1 kHz muy flojo mientras dura el destello.
                 let loud = if hidden { 0.002 } else { 0.01 };
@@ -131,8 +137,11 @@ mod stage {
             let resize_at = std::env::args().skip(2).find_map(|a| a.parse::<f64>().ok());
             let start = seconds();
             let mut resized = false;
+            let hide_at = std::env::args()
+                .find_map(|a| a.strip_prefix("esconde=").and_then(|at| at.parse::<f64>().ok()));
+            let (mut small, mut swapped) = (false, false);
 
-            let dc = GetDC(Some(window));
+            let mut dc = GetDC(Some(window));
             let memory = CreateCompatibleDC(Some(dc));
             let bitmap = CreateCompatibleBitmap(dc, wide, tall);
             SelectObject(memory, bitmap.into());
@@ -153,6 +162,23 @@ mod stage {
                     resized = true;
                     let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
                     let _ = SetWindowPos(window, None, 0, 0, 960, 540, flags);
+                }
+                if let Some(at) = hide_at {
+                    // Más de lo que tarda el grabador en mirar la ventana.
+                    let gone = |from: f64| (from..from + 0.8).contains(&(now - start));
+                    if gone(at) != small {
+                        small = !small;
+                        let (w, h) = if small { (32, 32) } else { (wide, tall) };
+                        let flags = SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE;
+                        let _ = SetWindowPos(window, None, 0, 0, w, h, flags);
+                    }
+                    if gone(at * 2.0) && !swapped {
+                        swapped = true;
+                        let _ = DestroyWindow(window);
+                        std::thread::sleep(std::time::Duration::from_millis(800));
+                        window = open()?;
+                        dc = GetDC(Some(window));
+                    }
                 }
                 let all = RECT { left: 0, top: 0, right: wide, bottom: tall };
                 FillRect(memory, &all, brush_for(frame, red, blue));
@@ -365,6 +391,8 @@ mod bench {
             path => PathBuf::from(path),
         };
 
+        let hides = get("esconde") == "si";
+        let mut windows = None;
         let borrowed = options.get("juego").map(|name| find(name)).transpose()?;
         let (stage, window, pid) = if let Some((window, pid)) = borrowed {
             (None, window, pid)
@@ -380,9 +408,14 @@ mod bench {
             if get("oculta") == "si" {
                 command.arg("oculta");
             }
+            if hides {
+                command.arg(format!("esconde={}", 1.0 + f64::from(seconds) / 3.0));
+            }
             let mut stage = Stage(command.spawn()?);
             let mut line = String::new();
-            BufReader::new(stage.0.stdout.take().context("sin salida")?).read_line(&mut line)?;
+            let mut output = BufReader::new(stage.0.stdout.take().context("sin salida")?);
+            output.read_line(&mut line)?;
+            windows = Some(output);
             let pid = stage.0.id();
             (Some(stage), line.trim().parse()?, pid)
         };
@@ -398,6 +431,8 @@ mod bench {
             },
             timing: if variable { Timing::Variable } else { Timing::Constant },
             buffer: if get("disco") == "si" { Buffer::Disk } else { Buffer::Memory },
+            // Quien esté usando el equipo pasaría el ratón sobre el código de barras.
+            cursor: get("oculta") != "si",
             ..Capture::default()
         };
         let voices = get("voces") == "si";
@@ -452,6 +487,20 @@ mod bench {
             info.encoder,
             if info.on_disk { ", búfer en disco" } else { "" }
         );
+
+        // Si la ventana cambia por otra, se avisa como lo haría el proceso central:
+        // para él, el juego nunca ha dejado de estar delante.
+        if let Some(output) = windows.filter(|_| hides) {
+            let (orders, mut job) = (orders.clone(), job.clone());
+            std::thread::spawn(move || {
+                for line in output.lines().map_while(Result::ok) {
+                    let Ok(window) = line.trim().parse() else { continue };
+                    println!("el juego ha cambiado de ventana");
+                    job.window = window;
+                    let _ = orders.send(Order::Start(Box::new(job.clone())));
+                }
+            });
+        }
 
         std::thread::sleep(Duration::from_secs(1));
         orders.send(Order::Record(true))?;
@@ -534,6 +583,9 @@ mod bench {
             println!("pista «{name}»: {track}");
         }
         let result = result.and_then(|()| if voices { chosen(&heard) } else { Ok(()) });
+        // Lo que ha estado sin ventana, más lo que se tarda en verlo, no llega a 3 s.
+        let (long, whole) = (recording.seconds, seconds as f32 + 2.0);
+        ensure!(!hides || long > whole - 3.0, "de {whole} s solo se han grabado {long:.1}");
         if get("conservar") == "si" {
             println!("archivos en {}", folder.display());
         } else {
@@ -624,7 +676,10 @@ mod bench {
         );
         let frames = video(&clip.path)?;
         ensure!(frames.len() > 10, "solo {} imágenes", frames.len());
-        let numbers: Vec<i64> = frames.iter().map(|f| i64::from(f.number)).collect();
+        // Una ventana recién abierta sale en negro hasta que se pinta.
+        let hides = std::env::args().any(|a| a == "esconde=si");
+        let painted: Vec<&Frame> = frames.iter().filter(|f| f.number > 0 || !hides).collect();
+        let numbers: Vec<i64> = painted.iter().map(|f| i64::from(f.number)).collect();
         let steps: Vec<i64> = numbers.windows(2).map(|w| w[1] - w[0]).collect();
         let back = steps.iter().filter(|s| **s < 0).count();
         let mut histogram: HashMap<i64, u32> = HashMap::new();
@@ -638,6 +693,10 @@ mod bench {
             frames.windows(2).map(|w| (w[1].time - w[0].time) as f64 / 1e4).collect();
         let (min, max) = gaps.iter().fold((f64::MAX, 0f64), |(a, b), g| (a.min(*g), b.max(*g)));
         println!("  separación entre {min:.2} y {max:.2} ms");
+        for (i, _) in steps.iter().enumerate().filter(|(_, s)| **s < 0) {
+            let near = &numbers[i.saturating_sub(3)..(i + 5).min(numbers.len())];
+            println!("  fuera de orden a los {:.2} s: {near:?}", painted[i].time as f64 / 1e7);
+        }
         ensure!(back == 0, "{back} imágenes fuera de orden");
         let period = 1000.0 / f64::from(fps);
         if !variable {
@@ -648,7 +707,12 @@ mod bench {
             on.windows(2).filter(|w| !w[0].1 && w[1].1).map(|w| w[1].0 as f64 / 1e4).collect()
         };
         let flashes = edges(frames.iter().map(|f| (f.time, f.flash)).collect());
-        let sound = audio(&clip.path)?;
+        // En la mezcla, las voces tapan los pitidos.
+        let game = std::env::args().any(|a| a == "voces=si").then(|| alone(&clip.path, 1));
+        let sound = match game.transpose()?.flatten() {
+            Some((_, copy)) => audio(&copy)?,
+            None => audio(&clip.path)?,
+        };
         if std::env::args().any(|a| a == "detalle=si") {
             let mut from = 0;
             for w in sound.windows(2).filter(|w| w[0].1 != w[1].1) {
@@ -673,8 +737,10 @@ mod bench {
             offsets.iter().map(|d| d.round()).collect::<Vec<_>>()
         );
         ensure!(offsets.len() >= 2, "no se oyen los pitidos");
-        // Si faltaran trozos, cada pitido saldría partido en varios.
-        ensure!(beeps.len().abs_diff(flashes.len()) <= 1, "el sonido llega cortado");
+        // Si faltaran trozos, cada pitido saldría partido en varios. Sin ventana no
+        // hay destellos, pero el pitido sigue: cada vez puede sobrar alguno.
+        let spare = if hides { 4 } else { 1 };
+        ensure!(beeps.len().abs_diff(flashes.len()) <= spare, "el sonido llega cortado");
         let mean = offsets.iter().sum::<f64>() / offsets.len() as f64;
         ensure!(mean.abs() < 60.0, "desfase medio de {mean:.0} ms");
         Ok(())
@@ -686,6 +752,8 @@ mod bench {
         level: Vec<f64>,
         /// Fuerza de cada uno de los tonos de prueba.
         tones: Vec<[f64; 2]>,
+        /// Silencio más largo desde que se oye algo hasta que se deja de oír, en ms.
+        hole: usize,
     }
 
     impl std::fmt::Display for Heard {
@@ -706,23 +774,27 @@ mod bench {
     }
 
     /// Mide todas las pistas de sonido. Solo números: ni se oye ni se guarda nada.
-    fn tracks(path: &Path) -> Result<Vec<(String, Heard)>> {
+    /// Copia una pista de sonido a un archivo para ella sola: Windows las numera a
+    /// su manera. `None` si no hay tantas.
+    fn alone(path: &Path, which: usize) -> Result<Option<(String, PathBuf)>> {
         let data = std::fs::read(path)?;
         let movie = eklypse_mp4::Movie::read(&mut std::io::Cursor::new(&data))?;
+        let mut sounds =
+            std::iter::zip(movie.tracks, movie.offsets).filter(|(track, _)| track.size.0 == 0);
+        let Some((track, places)) = sounds.nth(which) else { return Ok(None) };
+        let copy = path.with_extension("pista.mp4");
+        let mut file = std::fs::File::create(&copy)?;
+        let (sizes, name) = (track.samples.clone(), track.name.clone());
+        eklypse_mp4::write(&mut file, &[track], &Default::default(), |file, _, i| {
+            let at = places[i] as usize;
+            file.write_all(&data[at..at + sizes[i].size as usize])
+        })?;
+        Ok(Some((name, copy)))
+    }
+
+    fn tracks(path: &Path) -> Result<Vec<(String, Heard)>> {
         let mut out = Vec::new();
-        for (track, places) in std::iter::zip(movie.tracks, movie.offsets) {
-            if track.size.0 != 0 {
-                continue;
-            }
-            // Cada una en un archivo aparte: Windows las numera a su manera.
-            let alone = path.with_extension("pista.mp4");
-            let mut file = std::fs::File::create(&alone)?;
-            let (sizes, name) = (track.samples.clone(), track.name.clone());
-            eklypse_mp4::write(&mut file, &[track], &Default::default(), |file, _, i| {
-                let at = places[i] as usize;
-                file.write_all(&data[at..at + sizes[i].size as usize])
-            })?;
-            drop(file);
+        while let Some((name, alone)) = alone(path, out.len())? {
             let mut sound: Vec<f64> = Vec::new();
             each(&reader(&alone, Some(0))?, |_, data| {
                 let left = data.as_chunks::<8>().0.iter();
@@ -730,7 +802,13 @@ mod bench {
                 Ok(())
             })?;
             let _ = std::fs::remove_file(alone);
-            let mut heard = Heard { level: Vec::new(), tones: Vec::new() };
+            let loud = |ms: &[f64; 48]| ms.iter().any(|s| s.abs() > 0.0008);
+            let loud: Vec<bool> = sound.as_chunks::<48>().0.iter().map(loud).collect();
+            let end = loud.iter().rposition(|on| *on).unwrap_or_default();
+            let begin = loud.iter().position(|on| *on).unwrap_or_default();
+            let quiet = loud[begin..end].split(|on| *on).map(<[bool]>::len);
+            let hole = quiet.max().unwrap_or_default();
+            let mut heard = Heard { level: Vec::new(), tones: Vec::new(), hole };
             for half in sound.as_chunks::<24_000>().0 {
                 let energy = half.iter().map(|s| s * s).sum::<f64>() / half.len() as f64;
                 heard.level.push(10.0 * energy.max(1e-12).log10());
@@ -772,7 +850,11 @@ mod bench {
         ensure!(!on(first.tones[n - 2][0]), "la primera voz se sigue oyendo apagada");
         ensure!(on(second.tones[n - 2][1]), "la segunda voz no aparece al abrirse");
         let start = second.tones.iter().position(|t| on(t[1])).unwrap_or_default() + 1;
-        let louder = second.tones[n - 2][1] / second.tones[start][1];
+        // La costura de la pausa cae en una de las últimas mitades de segundo.
+        let last = second.tones[n - 5..].iter().map(|t| t[1]).fold(0.0, f64::max);
+        let louder = last / second.tones[start][1];
+        println!("  la pausa le quita {} ms a la segunda voz", second.hole);
+        ensure!(second.hole < 100, "la segunda voz tarda {} ms en volver", second.hole);
         ensure!((1.8..2.2).contains(&louder), "la segunda voz sube {louder:.2} veces, no el doble");
         ensure!(
             first.tones.iter().all(|t| !on(t[1])) && second.tones.iter().all(|t| !on(t[0])),

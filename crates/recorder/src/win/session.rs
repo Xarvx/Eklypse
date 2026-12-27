@@ -254,6 +254,8 @@ struct Live {
     cadence: Cadence,
     sleeper: Sleeper,
     region: Region,
+    /// Se quiere ver el cursor en los clips.
+    cursor: bool,
     /// Cambio de tamaño visto una vez, a la espera de confirmarse.
     resized: bool,
     crop: RECT,
@@ -367,6 +369,7 @@ impl Live {
             cadence: Cadence::new(capture.fps, capture.timing == Timing::Constant),
             sleeper: Sleeper::new(),
             region,
+            cursor: capture.cursor,
             resized: false,
             crop,
             info,
@@ -447,14 +450,20 @@ impl Live {
 
     fn grab(&mut self) -> Result<Grab> {
         let slot = match &mut self.source {
-            Source::Window(window) => return Ok(window.next()?),
+            Source::Window(window) => {
+                let grab = window.next()?;
+                // Una imagen de otro tamaño no cabe en este vídeo. O es pasajera o,
+                // si dura, `confirm` empieza otro.
+                let fits = window.size() == (self.crop.right as u32, self.crop.bottom as u32);
+                return Ok(if fits { grab } else { Grab::Same });
+            }
             Source::Screen(slot) => slot,
         };
         let Some(screen) = slot else {
             // Se perdió al cambiar de modo de vídeo o al salir el bloqueo.
             if now() >= self.lost_until {
                 self.lost_until = now() + SECOND / 4;
-                *slot = Screen::new(&self.gpu, true)
+                *slot = Screen::new(&self.gpu, self.cursor)
                     .inspect_err(|e| log::debug!("la pantalla aún no está lista: {e}"))
                     .ok();
             }
@@ -571,6 +580,21 @@ impl Live {
         }
     }
 
+    /// Pasa a otra ventana del mismo juego sin perder lo grabado. Dice si se ha
+    /// podido.
+    fn follow(&mut self, job: &Job) -> bool {
+        // La pantalla se ve igual sea cual sea la ventana.
+        let Source::Window(source) = &mut self.source else { return true };
+        match Window::new(&self.gpu, window_of(job), self.cursor) {
+            Ok(window) => *source = window,
+            Err(e) => {
+                log::warn!("la ventana nueva no se deja capturar: {e:#}");
+                return false;
+            }
+        }
+        true
+    }
+
     /// Cambia lo que se oye sin perder lo grabado. Dice si se ha podido.
     fn hear(&self, audio: &Audio) -> bool {
         let fits = self.layout.fits(audio);
@@ -682,7 +706,12 @@ fn crop_of(region: &Region, gpu: &Gpu) -> RECT {
 struct Server {
     job: Option<Box<Job>>,
     live: Option<Live>,
+    /// El juego no está delante, según el proceso central.
     away: bool,
+    /// La ventana está minimizada o cerrada, según se ve desde aquí. El proceso
+    /// central no siempre lo sabe, así que tampoco puede avisar de la vuelta.
+    hidden: bool,
+    /// Lo ha pedido el usuario.
     paused: bool,
     watch: bool,
     /// Próximo intento de arrancar y cuántos van.
@@ -702,13 +731,17 @@ pub fn serve(orders: &Receiver<Order>, report: &Arc<impl Fn(Report) + Send + Syn
     }
     let mut server = Server::default();
     loop {
-        // Capturando, las órdenes se miran de paso. Parado, se duerme de verdad.
-        let next = if server.running() {
-            orders.try_recv().map_err(|e| e == TryRecvError::Disconnected)
-        } else {
-            let wait = Duration::from_millis(server.idle_wait());
-            orders.recv_timeout(wait).map_err(|e| e == RecvTimeoutError::Disconnected)
-        };
+        // Primero, todo lo que haya llegado: hasta la última orden no se sabe si
+        // toca estar parado.
+        let mut next = orders.try_recv().map_err(|e| e == TryRecvError::Disconnected);
+        if matches!(next, Err(false)) {
+            server.settle();
+            // Capturando, las órdenes se miran de paso. Parado, se duerme de verdad.
+            if !server.running() {
+                let wait = Duration::from_millis(server.idle_wait());
+                next = orders.recv_timeout(wait).map_err(|e| e == RecvTimeoutError::Disconnected);
+            }
+        }
         match next {
             Ok(Order::Stop) | Err(true) => break,
             Ok(order) => {
@@ -723,14 +756,19 @@ pub fn serve(orders: &Receiver<Order>, report: &Arc<impl Fn(Report) + Send + Syn
 }
 
 impl Server {
+    fn stopped(&self) -> bool {
+        self.away || self.hidden || self.paused
+    }
+
     fn running(&self) -> bool {
-        self.live.is_some() && !self.away && !self.paused
+        self.live.is_some() && !self.stopped()
     }
 
     fn idle_wait(&self) -> u64 {
         match (&self.live, &self.job) {
             (Some(live), _) if !live.saves.is_empty() => 50,
-            (None, Some(_)) if !self.away && !self.paused => 100,
+            // El juego está delante, pero su ventana aún no.
+            (_, Some(_)) if !self.away && !self.paused => 100,
             _ => 1000,
         }
     }
@@ -744,8 +782,10 @@ impl Server {
                 let same = self.job.as_ref().is_some_and(|old| {
                     old.pid == job.pid
                         && old.capture == job.capture
-                        && (old.audio == job.audio
-                            || self.live.as_ref().is_none_or(|live| live.hear(&job.audio)))
+                        && self.live.as_mut().is_none_or(|live| {
+                            (old.audio == job.audio || live.hear(&job.audio))
+                                && (old.window == job.window || live.follow(&job))
+                        })
                 });
                 if !same {
                     self.close(report);
@@ -754,16 +794,13 @@ impl Server {
                 self.job = Some(job);
                 self.attempts = 0;
                 self.retry = 0;
-                self.away = false;
+                (self.away, self.hidden) = (false, false);
             }
             Order::Foreground(front) => {
                 self.away = !front;
-                self.sync_pause();
+                self.look();
             }
-            Order::Paused(paused) => {
-                self.paused = paused;
-                self.sync_pause();
-            }
+            Order::Paused(paused) => self.paused = paused,
             Order::Save => match &mut self.live {
                 Some(live) => live.request_save(),
                 None => report(Report::Trouble(Problem::NothingToSave)),
@@ -790,36 +827,59 @@ impl Server {
         }
     }
 
-    fn sync_pause(&mut self) {
-        if let Some(live) = &mut self.live {
-            live.shared.timeline.set_paused(self.away || self.paused);
-            if let Some(listener) = &live.listener {
-                listener.wake();
-            }
-            live.due = now();
+    /// Si la ventana había desaparecido, mira si ya ha vuelto.
+    fn look(&mut self) {
+        if self.hidden
+            && let Some(job) = &self.job
+        {
+            self.hidden = region(window_of(job)).is_none();
         }
     }
 
+    /// Para o reanuda la captura según lo que se sepa en este momento.
+    fn settle(&mut self) {
+        let stop = self.stopped();
+        let Some(live) = &mut self.live else { return };
+        if live.shared.timeline.is_paused() == stop {
+            return;
+        }
+        // Sin esto en el registro, no habría forma de saber por qué falta algo.
+        log::info!(
+            "{}",
+            match () {
+                () if !stop => "sigue la captura",
+                () if self.paused => "en pausa a petición del usuario",
+                () if self.away => "en pausa: el juego no está delante",
+                () => "en pausa: la ventana no se ve",
+            }
+        );
+        live.shared.timeline.set_paused(stop);
+        if let Some(listener) = &live.listener {
+            listener.wake();
+        }
+        live.due = now();
+    }
+
     fn step(&mut self, report: &Reporter) {
+        if self.hidden {
+            self.look();
+        }
+        let stopped = self.stopped();
         let Some(job) = &self.job else { return };
-        let running = self.running();
         let Some(live) = &mut self.live else {
-            if !self.away && !self.paused && now() >= self.retry {
+            if !stopped && now() >= self.retry {
                 self.start(report);
             }
             return;
         };
-        if !running {
+        // Si acaba de volver, `settle` la reanuda antes del próximo paso.
+        if stopped || live.shared.timeline.is_paused() {
             live.run_saves(job, report, now());
             return;
         }
         match live.step(job, self.watch, report) {
             Ok(Step::Continue) => {}
-            Ok(Step::Hidden) => {
-                // Al volver al primer plano, el proceso central avisa.
-                self.away = true;
-                self.sync_pause();
-            }
+            Ok(Step::Hidden) => self.hidden = true,
             Ok(Step::Restart) => {
                 log::info!("el juego ha cambiado de tamaño: se reinicia la captura");
                 // Un vídeo no puede cambiar de tamaño a mitad: la grabación
@@ -877,5 +937,61 @@ impl Server {
             finish(recording.finish(), report);
         }
         active
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Un grabador con un encargo para esa ventana. La 0 es la pantalla entera,
+    /// que siempre está; la 1 no existe nunca.
+    fn server(window: u64) -> Server {
+        let job = Job {
+            window,
+            pid: 0,
+            game_id: String::new(),
+            game: String::new(),
+            profile: String::new(),
+            lang: eklypse_core::i18n::Lang::Es,
+            capture: Default::default(),
+            audio: Audio::default(),
+            folder: Default::default(),
+            template: String::new(),
+            cache: Default::default(),
+        };
+        Server { job: Some(Box::new(job)), ..Server::default() }
+    }
+
+    #[test]
+    fn vuelve_solo_cuando_reaparece_la_ventana() {
+        let mut gone = Server { hidden: true, ..server(1) };
+        gone.look();
+        assert!(gone.stopped());
+        // Con el juego delante hay que mirar a menudo; detrás, casi nunca.
+        assert_eq!(gone.idle_wait(), 100);
+        gone.away = true;
+        assert_eq!(gone.idle_wait(), 1000);
+
+        let mut back = Server { hidden: true, ..server(0) };
+        back.look();
+        assert!(!back.stopped());
+    }
+
+    #[test]
+    fn cada_motivo_para_estar_parado_cuenta_por_separado() {
+        let report: Reporter = Arc::new(|_| {});
+        let mut s = Server { hidden: true, ..server(1) };
+        // El proceso central dice que el juego está delante, pero no hay ventana.
+        s.handle(Order::Foreground(true), &report);
+        assert!(s.stopped());
+        s.job = server(0).job;
+        s.handle(Order::Paused(true), &report);
+        s.handle(Order::Foreground(true), &report);
+        assert!(!s.hidden && s.stopped(), "sigue en pausa porque lo ha pedido el usuario");
+        s.handle(Order::Paused(false), &report);
+        assert!(!s.stopped());
+        s.handle(Order::Foreground(false), &report);
+        assert!(s.stopped());
     }
 }

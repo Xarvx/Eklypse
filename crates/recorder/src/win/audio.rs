@@ -459,6 +459,12 @@ impl Mixer {
     /// Deja de escuchar, también lo que se haya terminado de abrir ahora.
     fn rest(&mut self) {
         self.collect();
+        // Al reanudar el sonido de un proceso, Windows entrega primero lo viejo que
+        // tenía en cola y todo lo demás llega ya 25 ms tarde. Abrirlo de nuevo
+        // cuesta un milisegundo y no arrastra nada.
+        for source in self.sources.iter_mut().filter(|s| s.is_process()) {
+            source.stream = None;
+        }
         self.each(|stream, _, _| stream.stop());
         let _ = self.asks.send(Ask::Rest);
     }
@@ -475,7 +481,7 @@ enum Ask {
     Open(u32, Input),
     /// Programas que hay que tener localizados a partir de ahora.
     Apps(Vec<String>),
-    /// No buscar más hasta que se vuelvan a pedir.
+    /// Se han cerrado todos. No buscar más hasta que se vuelvan a pedir.
     Rest,
     /// El flujo de este proceso se ha roto.
     Lost(u32),
@@ -499,8 +505,20 @@ fn scout(asks: &Receiver<Ask>, finds: &Sender<Find>, reader: &Thread, game: u32)
         let _ = finds.send(find);
         reader.unpark();
     };
+    // Dice si se ha podido.
+    let start = |(exe, pid): &(String, u32)| match Stream::open(&Input::Process(*pid)) {
+        Ok(stream) => {
+            tell(Find::App(exe.clone(), *pid, stream));
+            true
+        }
+        Err(e) => {
+            log::debug!("{exe} no se deja escuchar: {e:#}");
+            false
+        }
+    };
     let mut wanted: Vec<String> = Vec::new();
     let mut open: Vec<(String, u32)> = Vec::new();
+    let mut resting = false;
     let mut look = Instant::now();
     loop {
         let ask = if wanted.is_empty() {
@@ -511,9 +529,17 @@ fn scout(asks: &Receiver<Ask>, finds: &Sender<Find>, reader: &Thread, game: u32)
         match ask {
             Ok(Ask::Open(ticket, input)) => tell(Find::Opened(ticket, Stream::open(&input))),
             Ok(Ask::Lost(pid)) => open.retain(|o| o.1 != pid),
-            Ok(Ask::Rest) => wanted.clear(),
+            Ok(Ask::Rest) => {
+                wanted.clear();
+                resting = true;
+            }
             Ok(Ask::Apps(list)) => {
                 open.retain(|o| list.contains(&o.0));
+                // Lo normal es que sigan siendo los mismos: buscarlos antes de
+                // abrirlos dejaría un hueco el doble de largo.
+                if std::mem::take(&mut resting) {
+                    open.retain(start);
+                }
                 wanted = list;
                 look = Instant::now();
             }
@@ -535,16 +561,9 @@ fn scout(asks: &Receiver<Ask>, finds: &Sender<Find>, reader: &Thread, game: u32)
                     stays
                 });
                 for target in found {
-                    if open.contains(&target) {
-                        continue;
-                    }
-                    match Stream::open(&Input::Process(target.1)) {
-                        Ok(stream) => {
-                            log::info!("también se oye {}", target.0);
-                            tell(Find::App(target.0.clone(), target.1, stream));
-                            open.push(target);
-                        }
-                        Err(e) => log::debug!("{} no se deja escuchar: {e:#}", target.0),
+                    if !open.contains(&target) && start(&target) {
+                        log::info!("también se oye {}", target.0);
+                        open.push(target);
                     }
                 }
             }

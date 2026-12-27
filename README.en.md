@@ -39,7 +39,7 @@ Measured on a four-core laptop from 2017 with Windows 10, capturing a real game 
 | With the game in the background | the same | 0.0% |
 | Window open and idle | 51 MB more | under 0.1% |
 
-These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. The program is 9 MB and needs nothing else installed.
+These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. The program is 8 MB and needs nothing else installed.
 
 ## How it gets there
 

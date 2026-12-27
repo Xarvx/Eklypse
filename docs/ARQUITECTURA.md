@@ -28,7 +28,7 @@ Las decisiones del central están en `app/src/brain.rs` y no llaman al sistema: 
 
 ## Detección
 
-Windows avisa al central cuando cambia la ventana en primer plano (`SetWinEventHook`). No hay sondeo. Con la ruta del programa se mira, por este orden:
+Windows avisa al central cuando cambia la ventana en primer plano (`SetWinEventHook`). No hay sondeo, salvo con un juego abierto y en segundo plano: entonces se mira además cada 1,5 s, por si el aviso de la vuelta no llegara. Con la ruta del programa se mira, por este orden:
 
 1. Los juegos que has añadido a mano.
 2. Lo instalado con cada tienda, leyendo los mismos archivos y claves que sus lanzadores.
@@ -57,6 +57,7 @@ Muchos se reparten en varios procesos y el que suena no es el que se ve. Windows
 - `AcquireNextFrame` bloquea la GPU para todo el proceso mientras espera. Si se le deja esperar, el codificador se queda sin sitio y el clip va a tirones. Se llama sin espera y se duerme fuera.
 - Del sonido de un proceso se guardan 30 ms, se pida lo que se pida. Hay que leerlo cada 15.
 - Parar dos veces seguidas ese sonido lo deja mudo para siempre, sin dar error.
+- Y si se para una vez y se reanuda, primero sale lo viejo que quedaba en cola y todo lo demás llega ya 25 ms tarde. Por eso en las pausas se cierra y se vuelve a abrir, que cuesta un milisegundo.
 - Con varias pistas de sonido, el reproductor de Windows hace sonar la última y los demás la primera. La mezcla va en las dos puntas del índice, sin copiar los datos.
 
 ## Aviso sobre el juego

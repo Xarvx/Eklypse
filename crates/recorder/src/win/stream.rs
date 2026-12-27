@@ -81,7 +81,8 @@ impl Stream {
         }
     }
 
-    /// Deja de escuchar sin soltar nada: abrirlo de nuevo tardaría.
+    /// Deja de escuchar sin soltar el dispositivo. El sonido de un proceso es mejor
+    /// cerrarlo: al reanudarlo llega tarde.
     pub fn stop(&mut self) -> windows::core::Result<()> {
         // Parar dos veces seguidas el sonido de un proceso lo deja mudo para
         // siempre, y Windows no da ningún error.

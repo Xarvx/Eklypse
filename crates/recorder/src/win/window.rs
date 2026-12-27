@@ -11,7 +11,7 @@ use windows::Graphics::DirectX::Direct3D11::IDirect3DDevice;
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
 use windows::Win32::Foundation::HWND;
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
+use windows::Win32::Graphics::Direct3D11::{D3D11_TEXTURE2D_DESC, ID3D11Texture2D};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::System::WinRT::Direct3D11::{
     CreateDirect3D11DeviceFromDXGIDevice, IDirect3DDxgiInterfaceAccess,
@@ -84,6 +84,14 @@ impl Window {
             let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
             self.release();
             self.pool.Recreate(&self.device, format, 2, size)?;
+            return Ok(Grab::Same);
+        }
+        // Tras un cambio de tamaño aún llega alguna en una textura de las de antes,
+        // donde no cabe entera.
+        let mut desc = D3D11_TEXTURE2D_DESC::default();
+        // SAFETY: rellena un descriptor local.
+        unsafe { texture.GetDesc(&mut desc) };
+        if (desc.Width as i32) < size.Width || (desc.Height as i32) < size.Height {
             return Ok(Grab::Same);
         }
         // El mismo reloj que `now`, pero del momento en que se compuso.

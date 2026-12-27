@@ -323,6 +323,11 @@ impl Brain {
 
     fn set_front(&mut self, front: bool) {
         let Some(session) = &mut self.session else { return };
+        if !front {
+            // Si alguna vez Windows no avisara de la vuelta al juego, la captura se
+            // quedaría parada sin que nadie lo notase. Mirarlo no cuesta nada.
+            self.effects.push(Effect::LookAgain(LOOK_AGAIN));
+        }
         if std::mem::replace(&mut session.front, front) == front {
             return;
         }
@@ -917,6 +922,8 @@ mod tests {
         assert_eq!(b.orders(notepad()), [Order::Foreground(false)]);
         assert_eq!(b.brain.phase(), Phase::Away);
         assert!(b.orders(notepad()).is_empty(), "no se repite");
+        // Mientras no esté delante se sigue mirando, aunque Windows no avise.
+        assert_eq!(b.send(notepad()), [Effect::LookAgain(LOOK_AGAIN)]);
         assert_eq!(b.orders(hades((1920, 1080))), [Order::Foreground(true)]);
 
         assert_eq!(b.orders(Input::GameClosed(70)), [Order::Stop]);

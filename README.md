@@ -39,7 +39,7 @@ Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando un j
 | Con el juego en segundo plano | igual | 0,0 % |
 | Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
 
-Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. El ejecutable pesa 9 MB y no necesita instalar nada más.
+Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. El ejecutable pesa 8 MB y no necesita instalar nada más.
 
 ## Cómo lo consigue
 
