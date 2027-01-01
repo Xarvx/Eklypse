@@ -13,7 +13,7 @@ mod trim;
 mod write;
 
 pub use read::Movie;
-pub use trim::trim;
+pub use trim::{Cut, trim};
 pub use write::{Progressive, write};
 
 /// Escala de tiempo de la película; la de cada pista va aparte.
@@ -246,6 +246,31 @@ mod tests {
         assert_eq!(audio.delay, 48 * 1024 - 49_024);
         assert!((audio.seconds() - 2.25).abs() < 0.03, "{}", audio.seconds());
         assert_eq!(movie.tags.wave, [4, 5, 6, 7, 8, 9, 10, 11, 12]);
+    }
+
+    #[test]
+    fn el_sonido_se_puede_cambiar_sin_tocar_el_video() {
+        let dir = std::env::temp_dir();
+        let id = std::process::id();
+        let (from, to) =
+            (dir.join(format!("ek-son-{id}.mp4")), dir.join(format!("ek-son2-{id}.mp4")));
+        fs::write(&from, build()).unwrap();
+        let mut cut = Cut::open(&from, 0.0, 99.0).unwrap();
+        assert_eq!(codec::own_sound(&cut.tracks[1].entry), Some(160_000));
+        assert_eq!(codec::own_sound(&cut.tracks[0].entry), None);
+        let fresh: Vec<Vec<u8>> =
+            (0..cut.tracks[1].samples.len()).map(|i| vec![9; i + 1]).collect();
+        cut.replace(1, fresh.clone());
+        cut.save(&to).unwrap();
+        let mut back = Cut::open(&to, 0.0, 99.0).unwrap();
+        assert_eq!(back.tracks[0], clip().0[0]);
+        let mut data = Vec::new();
+        for (i, packet) in fresh.iter().enumerate() {
+            back.read(1, i, &mut data).unwrap();
+            assert_eq!(data, *packet);
+        }
+        drop((cut, back));
+        let _ = (fs::remove_file(from), fs::remove_file(to));
     }
 
     /// Un archivo cortado o manipulado da error; nunca un pánico ni un consumo

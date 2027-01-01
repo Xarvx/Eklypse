@@ -22,9 +22,39 @@ pub struct Note {
     pub folder: String,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub favorite: bool,
+    /// De dónde se recortó.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin: Option<Origin>,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// Qué trozo de qué clip es un recorte.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Origin {
+    /// El clip completo.
+    pub id: String,
+    /// En milisegundos.
+    pub from: u32,
+    pub to: u32,
+}
+
+impl Origin {
+    pub fn new(id: &str, from: f32, to: f32) -> Self {
+        let ms = |t: f32| (t.max(0.0) * 1000.0).round() as u32;
+        Self { id: id.to_owned(), from: ms(from), to: ms(to) }
+    }
+
+    /// Un trozo de este trozo, contado desde el clip completo.
+    pub fn inner(&self, from: f32, to: f32) -> Self {
+        let inner = Self::new(&self.id, from, to);
+        Self { from: self.from + inner.from, to: (self.from + inner.to).min(self.to), ..inner }
+    }
+
+    pub fn seconds(&self) -> (f32, f32) {
+        (self.from as f32 / 1000.0, self.to as f32 / 1000.0)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Library {
     /// Carpetas, en el orden en que se enseñan.
@@ -33,12 +63,34 @@ pub struct Library {
     /// El último clip que se vio.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub last: String,
+    /// Volumen al que se ven los clips en la ventana.
+    pub volume: f32,
+    /// Sin sonido por ahora.
+    #[serde(skip)]
+    pub hush: bool,
+    /// Enseñar el volumen de cada pista.
+    pub by_track: bool,
     /// Favoritos de la 0.2, que los guardaba por su ruta. Se van reconociendo según
     /// aparecen sus clips.
     #[serde(skip_serializing_if = "BTreeSet::is_empty")]
     old: BTreeSet<String>,
     #[serde(skip)]
     file: PathBuf,
+}
+
+impl Default for Library {
+    fn default() -> Self {
+        Self {
+            folders: Vec::new(),
+            notes: BTreeMap::new(),
+            last: String::new(),
+            volume: 1.0,
+            hush: false,
+            by_track: false,
+            old: BTreeSet::new(),
+            file: PathBuf::new(),
+        }
+    }
 }
 
 /// Como escribía las rutas la 0.2.
@@ -170,17 +222,28 @@ impl Library {
         self.save()
     }
 
-    /// Un recorte va a la misma carpeta que su clip, y su título dice lo que es.
-    pub fn inherit(&mut self, from: &str, to: &str, what: &str) -> io::Result<()> {
-        let Some(Note { mut title, folder, .. }) = self.notes.get(from).cloned() else {
-            return Ok(());
-        };
+    /// De dónde se recortó un clip, si se recortó.
+    pub fn origin(&self, id: &str) -> Option<&Origin> {
+        self.notes.get(id)?.origin.as_ref()
+    }
+
+    /// Un clip ocupa el sitio de otro, con todo lo apuntado. Lo del primero se conserva,
+    /// por si vuelve.
+    pub fn succeed(&mut self, from: &str, to: &str, origin: Option<Origin>) -> io::Result<()> {
+        let note = Note { origin, ..self.notes.get(from).cloned().unwrap_or_default() };
+        self.edit([to], |slot| slot.clone_from(&note))
+    }
+
+    /// Un recorte aparte va a la misma carpeta que su clip, y su título dice lo que es.
+    pub fn inherit(&mut self, from: &str, to: &str, what: &str, origin: Origin) -> io::Result<()> {
+        let Note { mut title, folder, .. } = self.notes.get(from).cloned().unwrap_or_default();
         if !title.is_empty() {
             title = format!("{title} ({what})");
         }
         self.edit([to], |note| {
             note.title.clone_from(&title);
             note.folder.clone_from(&folder);
+            note.origin = Some(origin.clone());
         })
     }
 
@@ -280,10 +343,20 @@ mod tests {
         library.set_title("a", "Uno").unwrap();
         library.set_favorite(["a"], true).unwrap();
         library.put(["a"], "Top").unwrap();
-        library.inherit("a", "b", "recorte").unwrap();
+        library.inherit("a", "b", "recorte", Origin::new("a", 1.0, 9.0)).unwrap();
         assert_eq!((library.title("b"), library.folder("b")), (Some("Uno (recorte)"), Some("Top")));
         assert!(library.is_favorite("a") && !library.is_favorite("b"));
-        library.inherit("nada", "c", "recorte").unwrap();
+        library.inherit("nada", "c", "recorte", Origin::default()).unwrap();
         assert_eq!(library.title("c"), None);
+
+        // Un recorte de un recorte se cuenta desde el clip completo.
+        let inner = library.origin("b").unwrap().inner(2.0, 30.0);
+        assert_eq!((&*inner.id, inner.seconds()), ("a", (3.0, 9.0)));
+        // El que ocupa su sitio se lo queda todo.
+        library.succeed("a", "d", Some(inner.clone())).unwrap();
+        assert_eq!((library.title("d"), library.folder("d")), (Some("Uno"), Some("Top")));
+        assert!(library.is_favorite("d") && library.origin("d") == Some(&inner));
+        library.succeed("d", "a", None).unwrap();
+        assert_eq!(library.origin("a"), None);
     }
 }

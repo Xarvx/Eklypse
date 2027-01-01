@@ -69,6 +69,13 @@ pub fn mp4a(rate: u32, channels: u16, bitrate: u32, config: &[u8]) -> Vec<u8> {
     out.0
 }
 
+/// Caudal de una pista guardada con [`mp4a`], si es el sonido que graba Eklypse: AAC-LC
+/// estéreo a 48 kHz.
+pub fn own_sound(entry: &[u8]) -> Option<u32> {
+    let bitrate = u32::from_be_bytes(entry.get(60..64)?.try_into().ok()?);
+    (entry == mp4a(48_000, 2, bitrate, &[0x11, 0x90])).then_some(bitrate)
+}
+
 fn visual(name: &[u8; 4], width: u32, height: u32, config: &[u8; 4], data: &[u8]) -> Vec<u8> {
     let mut out = Buf::default();
     nested(&mut out, name, |b| {

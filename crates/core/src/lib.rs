@@ -19,6 +19,7 @@ pub mod paths;
 pub mod profile;
 pub mod protocol;
 pub mod raster;
+pub mod recovery;
 pub mod settings;
 pub mod store;
 pub mod theme;

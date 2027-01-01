@@ -102,6 +102,33 @@ pub fn free_path(dir: &Path, stem: &str, extension: &str) -> PathBuf {
         .unwrap_or(first)
 }
 
+/// Cuánto se oye un clip: entero y, si las tiene, cada una de sus pistas.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Levels {
+    /// 1 es como se grabó.
+    pub whole: f32,
+    /// De cada cosa que tiene pista propia, en el orden del archivo.
+    pub tracks: Vec<f32>,
+}
+
+impl Levels {
+    /// Lo más que se puede subir.
+    pub const MAX: f32 = 2.0;
+
+    pub fn new(tracks: usize) -> Self {
+        Self { whole: 1.0, tracks: vec![1.0; tracks] }
+    }
+
+    pub fn changed(&self) -> bool {
+        self.whole != 1.0 || self.uneven()
+    }
+
+    /// Alguna pista suena distinta de como se grabó, así que la mezcla ya no vale.
+    pub fn uneven(&self) -> bool {
+        self.tracks.iter().any(|v| *v != 1.0)
+    }
+}
+
 /// `0:07`, `1:30`, `1:02:03`.
 pub fn duration(seconds: f32) -> String {
     let total = seconds.max(0.0).round() as u64;

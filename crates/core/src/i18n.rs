@@ -203,6 +203,8 @@ texts! {
         "Pick a shortcut in Settings to save your first clip";
     StateStarting = "Preparando la captura", "Getting capture ready";
     StatePaused = "En pausa. No se está capturando nada", "Paused. Nothing is being captured";
+    StateBehind = "El juego está en segundo plano. Se guardan su última imagen y el sonido",
+        "The game is in the background. Its last frame and the sound are being kept";
     StateAway = "El juego está en segundo plano. La captura sigue al volver",
         "The game is in the background. Capture resumes when you return";
     StateRecording = "Grabando desde hace {}", "Recording for {}";
@@ -239,12 +241,48 @@ texts! {
     EditorPlayTip = "Reproducir o pausar (espacio)", "Play or pause (space)";
     EditorHint = "Arrastra los extremos para recortar", "Drag the ends to trim";
     EditorKeeps = "Quedan {} s", "{} s left";
-    EditorCut = "Guardar recorte", "Save trim";
+    EditorSave = "Guardar", "Save";
+    EditorSaveTip = "Este clip se queda con los cambios. El completo se aparta, por si lo necesitas",
+        "This clip keeps the changes. The full one is set aside in case you need it";
+    EditorSaveTipBin = "Este clip se queda con los cambios. El completo va a la papelera de Windows",
+        "This clip keeps the changes. The full one goes to the Windows recycle bin";
+    EditorCopy = "Guardar una copia", "Save a copy";
+    EditorCopyTip = "Los cambios van a un clip nuevo. Este se queda como está",
+        "The changes go to a new clip. This one stays as it is";
     EditorCutting = "Guardando", "Saving";
+    EditorBefore = "antes", "before";
     EditorSuffix = "recorte", "trim";
-    EditorSaved = "Recorte guardado", "Trim saved";
-    EditorSavedHint = "El clip original sigue en su sitio", "The original clip is still there";
-    EditorFailed = "No se pudo recortar", "Couldn't trim the clip";
+    EditorSaved = "Clip guardado", "Clip saved";
+    EditorSavedFull = "Si te falta algo, aquí mismo puedes recuperar el completo",
+        "If something's missing, you can bring the full one back from here";
+    EditorSavedBin = "El completo está en la papelera de Windows", "The full one is in the Windows recycle bin";
+    EditorCopied = "Copia guardada", "Copy saved";
+    EditorCopiedHint = "El clip original sigue en su sitio", "The original clip is still there";
+    EditorFailed = "No se pudo guardar el clip", "Couldn't save the clip";
+    EditorRecover = "Recuperar el clip completo", "Bring back the full clip";
+    EditorRecoverDays = "Se borra en {} días", "Deleted in {} days";
+    EditorRecoverDay = "Se borra hoy o mañana", "Deleted today or tomorrow";
+    EditorRecoverRestart = "Se borra al reiniciar Eklypse", "Deleted when Eklypse restarts";
+    EditorRecovered = "Clip completo recuperado", "Full clip is back";
+    EditorRecoveredHint = "El recorte sigue marcado. Mueve los extremos y guárdalo otra vez",
+        "Your trim is still marked. Move the ends and save it again";
+    EditorRecoveredCopy = "Está en Clips, junto al recorte", "It's in Clips, next to the trim";
+    EditorRecoverFailed = "No se pudo recuperar el clip completo", "Couldn't bring back the full clip";
+
+    // Volumen.
+    VolumeListen = "Volumen al verlo (flechas arriba y abajo). No cambia el clip",
+        "Playback volume (up and down arrows). Doesn't change the clip";
+    VolumeMute = "Silenciar (M)", "Mute (M)";
+    VolumeClip = "Sonido del clip", "Clip sound";
+    VolumeHint = "Lo oyes al momento, y se queda en el clip al guardarlo",
+        "You hear it right away, and saving keeps it in the clip";
+    VolumeWhole = "Todo el clip", "Whole clip";
+    VolumeTracks = "Ajustar cada pista", "Adjust each track";
+    VolumeOneTrack = "Este clip lleva todo el sonido en una sola pista",
+        "This clip has all its sound on one track";
+    VolumeSplit = "Separar las pistas en los próximos clips", "Use separate tracks in new clips";
+    VolumeReset = "Dejarlo como estaba", "Reset";
+    VolumeOff = "Una pista a cero se quita del clip", "A track at zero is removed from the clip";
     EditorRenameFailed = "No se pudo cambiar el nombre", "Couldn't rename the clip";
     EditorFacts = "{}, {}×{}, {}", "{}, {}×{}, {}";
     EditorNoHevc = "Windows necesita su extensión de vídeo HEVC para verlo aquí. Recortar sí funciona.",
@@ -311,6 +349,14 @@ texts! {
     TabLook = "Aspecto", "Look";
     TabMotion = "Movimiento", "Motion";
     TabStorage = "Guardado", "Saving";
+    GenRecover = "Guardar el clip completo al recortar", "Keep the full clip when trimming";
+    GenRecoverHint = "Por si se te va la mano. Espera en una carpeta aparte y se borra solo. Apagado, va directo a la papelera de Windows",
+        "In case you cut too much. It waits in a separate folder and is deleted on its own. When off, it goes straight to the Windows recycle bin";
+    GenRecoverFor = "Se guarda", "Keep it for";
+    KeepRestart = "Hasta reiniciar", "Until restart";
+    KeepDay = "1 día", "1 day";
+    KeepWeek = "7 días", "7 days";
+    KeepMonth = "30 días", "30 days";
     TabGeneral = "General", "General";
     SettingsOfProfile = "Estos ajustes son del perfil {}", "These settings belong to {}";
     SettingsOther = "Elegir otro", "Choose another";
@@ -352,6 +398,10 @@ texts! {
     MethodScreen = "Pantalla", "Screen";
     MethodWindow = "Ventana", "Window";
     CapCursor = "Mostrar el cursor", "Show the cursor";
+    CapBehind = "Seguir con el juego en segundo plano", "Keep going in the background";
+    CapBehindHint = "El vídeo se queda en la última imagen del juego, sin enseñar otras ventanas, y el sonido sigue. Si no estás grabando, ocupa como mucho la mitad del clip",
+        "The video holds the game's last frame, without showing other windows, and sound goes on. Unless you're recording, it takes up to half the clip";
+    GameBehind = "Juego en segundo plano", "Game in the background";
 
     SoundList = "Qué se oye en los clips", "What you hear in clips";
     SoundListHint = "Lo que enciendas se oye. Lo que apagues no, aunque esté sonando",
@@ -643,17 +693,14 @@ texts! {
     // Novedades.
     NewsTitle = "Novedades de Eklypse {}", "What's new in Eklypse {}";
     NewsClose = "Entendido", "Got it";
-    NewsShots = "Capturas de pantalla con Alt+F6", "Screenshots with Alt+F6";
-    NewsSound = "Se oye todo lo que suene, también las llamadas, sin configurar nada",
-        "Everything that plays is heard, calls included, with nothing to set up";
-    NewsFolders = "Carpetas, títulos, búsqueda y más filtros para tus clips",
-        "Folders, titles, search and more filters for your clips";
-    NewsViewer = "Pantalla completa, y el clip anterior o el siguiente sin volver al listado",
-        "Full screen, and the previous or next clip without going back to the list";
-    NewsScrub = "Un deslizador para moverte por el clip sin tocar el recorte",
-        "A slider to move through a clip without touching the trim";
-    NewsColor = "Tú eliges los colores cuando no hay carátula", "You choose the colors when there's no cover";
-    NewsUpdates = "Eklypse se instala y se actualiza solo", "Eklypse installs and updates itself";
+    NewsVolume = "Volumen para cada clip, entero o pista por pista",
+        "Volume for each clip, as a whole or track by track";
+    NewsSave = "Al recortar, guarda el cambio en el mismo clip o en una copia",
+        "When trimming, save the change to the same clip or to a copy";
+    NewsRecover = "Si recortas de más, el clip completo se puede recuperar durante unos días",
+        "If you trim too much, the full clip can be brought back for a few days";
+    NewsBehind = "Al salir del juego, la grabación sigue con su última imagen",
+        "Leave the game and recording goes on with its last frame";
 
     // Consejos.
     TipsOff = "No enseñar más consejos", "Stop showing tips";

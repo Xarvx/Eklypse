@@ -36,6 +36,9 @@ pub struct Settings {
     /// Colores de la última carátula que se vio.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_colors: Option<CoverColors>,
+    /// Al guardar un clip recortado, conservar un tiempo la versión completa.
+    pub recover: bool,
+    pub recover_for: Keep,
     /// Otras carpetas en las que hay clips, además de donde se guardan.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub more_folders: Vec<PathBuf>,
@@ -62,6 +65,8 @@ impl Default for Settings {
             tips: true,
             tips_seen: Vec::new(),
             last_colors: None,
+            recover: true,
+            recover_for: Keep::Week,
             more_folders: Vec::new(),
             games: BTreeMap::new(),
             manual: Vec::new(),
@@ -122,6 +127,29 @@ pub fn newer(version: &str, than: &str) -> bool {
         text.split('.').map(|part| part.parse().ok()).collect()
     };
     matches!((read(version), read(than)), (Some(a), Some(b)) if a > b)
+}
+
+/// Cuánto se conserva la versión completa de un clip recortado.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Keep {
+    /// Hasta que Eklypse vuelva a arrancar.
+    Restart,
+    Day,
+    #[default]
+    Week,
+    Month,
+}
+
+impl Keep {
+    pub fn days(self) -> Option<i64> {
+        match self {
+            Self::Restart => None,
+            Self::Day => Some(1),
+            Self::Week => Some(7),
+            Self::Month => Some(30),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

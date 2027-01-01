@@ -9,6 +9,7 @@ mod gpu;
 mod hands;
 mod layer;
 mod outputs;
+mod remix;
 mod scout;
 mod screen;
 mod session;
@@ -34,6 +35,7 @@ use windows::Win32::UI::HiDpi::{
 pub use apps::{Program, Sound, programs};
 pub use encoder::encoders;
 pub use hands::Pads;
+pub use remix::{Listener, remix, voices};
 pub use shot::shoot;
 pub use stream::{Device, Ear, microphones};
 

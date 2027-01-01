@@ -47,6 +47,9 @@ pub const SOUND: Sound = Sound {
         .map(|(exe, name, activity)| Program { exe: exe.into(), name: name.into(), activity })
         .into()
     },
+    voices: |_, _| Some(vec!["Juego".into(), "Micrófono".into(), "Tertulia".into()]),
+    remix: |_, _, _, _, _| Err(std::io::ErrorKind::Unsupported.into()),
+    listen: |_, _| None,
     ear: |_| {
         let start = std::time::Instant::now();
         // Alguien que habla a ratos.
@@ -284,17 +287,28 @@ pub fn furnish(ctx: &Context, app: &mut App) {
     match page.as_str() {
         "editor" => {
             let clip = app.shelf.clips[2].clone();
-            app.editor = Some(Editor::staged(ctx, clip));
+            app.editor = Some(Editor::staged(ctx, clip, SOUND));
+        }
+        "mixer" => {
+            let clip = app.shelf.clips[2].clone();
+            app.shelf.library.by_track = true;
+            let mut editor = Editor::staged(ctx, clip, SOUND);
+            editor.show_mixer(ctx);
+            app.editor = Some(editor);
+        }
+        "recover" => {
+            let clip = app.shelf.clips[2].clone();
+            app.editor = Some(Editor::cut_before(ctx, clip, SOUND));
         }
         "full" => {
             let clip = app.shelf.clips[2].clone();
-            let mut editor = Editor::staged(ctx, clip);
+            let mut editor = Editor::staged(ctx, clip, SOUND);
             editor.full = true;
             app.editor = Some(editor);
         }
         "shot" => {
             let clip = app.shelf.clips[4].clone();
-            app.editor = Some(Editor::open(ctx, clip));
+            app.editor = Some(Editor::open(ctx, clip, SOUND));
         }
         "folder" => app.clips.wanted.place = Place::Folder("Mejores jugadas".into()),
         "picked" => app.clips.pick_first(3),

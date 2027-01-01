@@ -9,7 +9,7 @@ use eklypse_core::profile::{
     Quality, Resolution, Spare, Timing,
 };
 use eklypse_core::protocol::Request;
-use eklypse_core::settings::Language;
+use eklypse_core::settings::{Keep, Language};
 use eklypse_core::theme::{Base, PRESETS};
 use eklypse_core::{Hotkey, Rgb};
 
@@ -203,6 +203,8 @@ fn capture(app: &App, ui: &mut Ui, profile: &mut Profile) {
         ];
         choice(ui, &mut c.buffer, &options);
     });
+
+    row(ui, T::CapBehind.s(), T::CapBehindHint.s(), |ui| toggle(ui, &mut c.behind));
 
     widgets::heading(ui, T::Advanced.s());
     row(ui, T::CapCodec.s(), T::CapCodecHint.s(), |ui| {
@@ -752,6 +754,18 @@ fn general(app: &mut App, ui: &mut Ui) {
     });
     row(ui, T::GenAutostart.s(), T::GenAutostartHint.s(), |ui| toggle(ui, &mut s.autostart));
     row(ui, T::GenCovers.s(), T::GenCoversHint.s(), |ui| toggle(ui, &mut s.online_covers));
+    row(ui, T::GenRecover.s(), T::GenRecoverHint.s(), |ui| toggle(ui, &mut s.recover));
+    if s.recover {
+        row(ui, T::GenRecoverFor.s(), "", |ui| {
+            let options = [
+                (Keep::Restart, T::KeepRestart.s()),
+                (Keep::Day, T::KeepDay.s()),
+                (Keep::Week, T::KeepWeek.s()),
+                (Keep::Month, T::KeepMonth.s()),
+            ];
+            choice(ui, &mut s.recover_for, &options);
+        });
+    }
     row(ui, T::GenUpdates.s(), T::GenUpdatesHint.s(), |ui| {
         toggle(ui, &mut s.updates);
         if button(ui, T::GenUpdateNow.s(), Tone::Plain).clicked() {

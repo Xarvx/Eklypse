@@ -3,11 +3,15 @@
 //! Preguntárselo a Windows tarda, así que se hace en un hilo aparte, y solo
 //! mientras alguna página lo enseña.
 
+use std::io;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
 use egui::Context;
+use eklypse_core::clip::Levels;
 use eklypse_core::profile::Audio;
+use eklypse_mp4::Track;
 
 use crate::skin::wake;
 
@@ -19,6 +23,22 @@ pub struct Sound {
     pub programs: fn(u32) -> Vec<Program>,
     /// Escucha un micrófono sin grabar nada.
     pub ear: fn(&str) -> Ear,
+    /// Lo que tiene pista propia en un clip que hizo ese programa. `None` si no se le
+    /// puede cambiar el volumen.
+    pub voices: fn(&[Track], &str) -> Option<Vec<String>>,
+    /// Guarda un tramo de un clip, en segundos, con otro volumen. Devuelve dónde empieza
+    /// de verdad.
+    pub remix: fn(&Path, &Path, f64, f64, &Levels) -> io::Result<f64>,
+    /// Prepara un clip para oírlo con otros volúmenes.
+    pub listen: fn(PathBuf, Levels) -> Option<Box<dyn Mixer>>,
+}
+
+/// El sonido de un clip, a la par de su imagen. Al soltarlo se calla.
+pub trait Mixer {
+    /// Cómo se oye, y a qué volumen en esta ventana.
+    fn set(&self, levels: &Levels, volume: f32);
+    /// Por dónde va la imagen, en segundos, o `None` si está parada.
+    fn follow(&self, time: Option<f64>);
 }
 
 /// Cada llamada dice lo más fuerte que ha sonado desde la anterior, de 0 a 1, o
@@ -71,6 +91,10 @@ impl Sounds {
     pub fn new(source: Sound) -> Self {
         let found = Found::default();
         Self { source, found, coming: None, next: 0.0, test: None, failed: false }
+    }
+
+    pub fn source(&self) -> Sound {
+        self.source
     }
 
     /// Mantiene las listas al día. Se llama en cada fotograma que las enseña.

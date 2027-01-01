@@ -6,15 +6,7 @@ use crate::settings::Settings;
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 /// Lo nuevo de esta versión, en una frase cada cosa.
-pub const NEWS: [T; 7] = [
-    T::NewsShots,
-    T::NewsSound,
-    T::NewsFolders,
-    T::NewsViewer,
-    T::NewsScrub,
-    T::NewsColor,
-    T::NewsUpdates,
-];
+pub const NEWS: [T; 4] = [T::NewsVolume, T::NewsSave, T::NewsRecover, T::NewsBehind];
 
 /// Un consejo. Sale uno cada vez que se abre la ventana, y solo hasta que se lee.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

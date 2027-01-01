@@ -19,7 +19,10 @@ Eklypse reconoce el juego que abres y va guardando en memoria los últimos segun
 - **Tus controles en el vídeo.** El teclado, el ratón o el mando, dibujados en una esquina y encendiéndose según los usas. Si quieres, cada vez se guarda también el mismo clip sin ellos.
 - **Tú eliges qué se oye.** De fábrica se oye todo lo que suene, también las llamadas. El juego, tu voz y cada programa, como el de las llamadas o el de la música, con su interruptor y su volumen. Lo encendido se oye y lo apagado no, aunque esté sonando. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
 - **El juego o todo el escritorio.** Para grabar otra cosa, cambia a la pantalla entera. Al cerrar Eklypse vuelve a los juegos, salvo que le pidas que se quede así.
-- **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo.
+- **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo. Guarda el cambio en el mismo clip o en una copia.
+- **Si recortas de más, vuelve atrás.** El clip completo se guarda 7 días y se recupera desde el propio recorte. Puedes cambiar el plazo o apagarlo.
+- **Sube o baja el sonido de un clip ya hecho.** Entero o, si lo grabaste con cada cosa en su pista, pista por pista: el juego, tu voz, la llamada.
+- **Salir del juego no corta la grabación.** Se queda su última imagen con un aviso encima, el sonido sigue y tus otras ventanas no salen.
 - **Perfiles locales.** Cada uno guarda su calidad, atajos, aspecto y carpeta, y tiene un emblema que dibujas tú. Un juego puede activar el suyo al abrirse.
 - **Animaciones a tu gusto.** Se apagan por familias, se aceleran o siguen lo que diga Windows.
 - **Nada sale de tu equipo.** Sin cuentas ni telemetría. Solo hay dos conexiones posibles: pedir a Steam las carátulas que falten y mirar en GitHub si hay otra versión. Las dos se pueden apagar.
@@ -42,7 +45,6 @@ Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando un j
 | --- | --- | --- |
 | Esperando un juego | 6 MB | 0,0 % |
 | Capturando el juego, tu voz y otro programa | 6 + 177 MB | de 1 a 2 % |
-| Con el juego en segundo plano | igual | 0,0 % |
 | Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
 
 Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. Dibujar los controles apenas las cambia. Guardar cada clip con y sin ellos sí: son dos vídeos a la vez, así que esos 55 MB pasan a 110 y el procesador trabaja alrededor de la mitad más. El ejecutable pesa 10 MB y no necesita instalar nada más.
@@ -82,7 +84,9 @@ cargo build --profile dist
 
 ## Límites conocidos
 
-- En Windows 10 la captura es de la pantalla, así que se detiene mientras el juego está en segundo plano. Es a propósito: si no, el clip enseñaría tus otras ventanas. Si es lo que buscas, elige todo el escritorio.
+- Con el juego en segundo plano se graba su última imagen, no lo que pase en él. En Windows 10 la captura es de la pantalla, y si no el clip enseñaría tus otras ventanas. Si es lo que buscas, elige todo el escritorio.
+- Sin una grabación larga en marcha, esa imagen quieta ocupa como mucho la mitad del clip. Así, al volver, siguen ahí tus últimas jugadas.
+- El volumen de cada pista solo se puede cambiar en los clips grabados con «Cada cosa en su pista», que viene apagado. En los demás se cambia el de todo el clip.
 - Del escritorio se graba la pantalla principal. Las demás no salen.
 - Los controles se encienden también con lo que escribas dentro del juego, como en el chat. No salen los de un juego abierto como administrador, porque Windows no se los cuenta a los demás programas.
 - El mando tiene que ser compatible con el de Xbox. Uno de PlayStation solo sale si un programa como DS4Windows lo hace pasar por uno.

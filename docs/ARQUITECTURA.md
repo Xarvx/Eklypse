@@ -40,7 +40,7 @@ No se inyecta código ni se lee memoria ajena.
 
 ## Captura
 
-1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas. Lo comprueba el propio grabador en cada imagen, porque un aviso llegaría tarde, y al volver espera un tercio de segundo a que Windows acabe de retirar la otra. Si se elige grabar todo el escritorio no hay nada que esconder, y no se detiene.
+1. **Imagen.** En Windows 10, DXGI Desktop Duplication, porque Windows Graphics Capture dibuja allí un borde amarillo que no se puede quitar. En Windows 11, Windows Graphics Capture. Con la pantalla entera, la captura se detiene si el juego pierde el primer plano: si no, el clip enseñaría otras ventanas. Mientras tanto se repite la última imagen, oscurecida y con un aviso, y el sonido sigue. Lo comprueba el propio grabador en cada imagen, porque un aviso llegaría tarde, y al volver espera un tercio de segundo a que Windows acabe de retirar la otra. Si se elige grabar todo el escritorio no hay nada que esconder, y no se detiene.
 2. **Color.** El procesador de vídeo de D3D11 escala, pone encima el cursor y los controles, y pasa a NV12. Todo en una pasada y dentro de la GPU.
 3. **Compresión.** El codificador por hardware de Media Foundation, en la GPU a la que está conectada la pantalla. En un portátil híbrido trabaja la integrada y la del juego queda libre.
 4. **Sonido.** WASAPI. El juego, el micrófono y cada programa encendido se escuchan por separado, se colocan en el instante en que sonaron y se mezclan por tandas de 80 ms. Lo que se oye puede cambiar a mitad de partida sin perder lo grabado.
@@ -48,6 +48,10 @@ No se inyecta código ni se lee memoria ajena.
 6. **Guardar.** Un MP4 propio, sin recodificar y con el índice delante, para que se pueda ver mientras se sube.
 
 Un solo hilo mueve el vídeo. Aprende el ritmo del juego para despertar justo después de cada imagen y mirar lo menos posible. Eso lo decide `recorder/src/cadence.rs`, que no llama al sistema y se puede probar.
+
+### Con el juego en segundo plano
+
+La última imagen que entró en el codificador se queda en la GPU. Encima se pinta una vez el velo con el aviso, y el resultado se comprime al ritmo de siempre: como no cambia, cada imagen ocupa casi nada. Si no hay una grabación larga en marcha, al llenar medio clip se para, para que una ausencia larga no eche del búfer lo que jugaste antes. No se hace si la ventana del juego ya no existe.
 
 ### Los controles dibujados
 
@@ -100,13 +104,21 @@ Una ventana pintada por software que no recibe clics ni foco. `SetWindowDisplayA
 - La letra es Bahnschrift, que viene con Windows y no se redistribuye.
 - Las animaciones responden a cambios. En reposo la ventana no repinta.
 
+## Cambiar un clip
+
+Recortar copia los datos comprimidos (`mp4/src/trim.rs`). Si además cambia el volumen, `recorder/src/win/remix.rs` rehace solo el sonido que haga falta. La primera pista es siempre la mezcla y las demás, lo que lleva dentro: mientras todas estén parejas se baja o sube la mezcla, y si no, se vuelve a hacer sumándolas. Una pista a cero se quita del archivo.
+
+Para oírlo antes de guardar, el reproductor de Windows se queda en silencio y esa misma mezcla suena por su cuenta, siguiendo a la imagen. Solo ocurre si hace falta: un volumen normal lo pone el propio reproductor.
+
+Al guardar en el mismo sitio, el clip completo se aparta a `.recuperables`, dentro de su carpeta, y `core/src/recovery.rs` apunta de dónde salió. Cada recorte sabe qué trozo es de qué clip, así que solo desde él se ofrece recuperarlo. El central borra al arrancar los que han cumplido, y la ventana al abrirse. Solo se borra lo que está en una carpeta con ese nombre y tiene su apunte. Con la recuperación apagada, el completo va a la papelera de Windows.
+
 ## Datos
 
 En `%APPDATA%\Eklypse`: `settings.toml` y una carpeta por perfil con `profile.toml` y su imagen. Exportar un perfil es copiar su carpeta. Las carátulas y miniaturas van a `%LOCALAPPDATA%\Eklypse` y se pueden borrar. Si junto al ejecutable hay una carpeta `eklypse-data`, todo se guarda en ella y Eklypse es portátil. La variable `EKLYPSE_HOME` elige cualquier otra.
 
 Los archivos se pueden editar a mano, así que cada valor se lleva a un rango válido al leerlo. Se escriben en otro archivo que luego ocupa el sitio del bueno, y se conserva el anterior: si uno aparece roto, se lee ese.
 
-Las carpetas, los títulos y los favoritos están en `library.json`. Una carpeta de Eklypse no mueve nada en el disco y un título no cambia el nombre del archivo, así que un clip antiguo y uno de hoy son iguales para el programa.
+Las carpetas, los títulos y los favoritos están en `library.json`. Una carpeta de Eklypse no mueve nada en el disco. Un título sí cambia el nombre del archivo, pero un clip se reconoce por lo que lleva dentro y no por cómo se llama.
 
 Al abrir una versión distinta se copia antes la configuración a `backups\<versión>`.
 
@@ -128,7 +140,7 @@ cargo run -p eklypse-core --example marca             # vuelve a dibujar el icon
 python scripts/licencias.py                           # al cambiar dependencias
 ```
 
-El banco explica sus opciones al principio de su archivo. Con ellas comprueba las llamadas, los programas apagados, los controles, el clip doble o el escritorio.
+El banco explica sus opciones al principio de su archivo. Con ellas comprueba las llamadas, el juego en segundo plano, los programas apagados, los controles, el clip doble o el escritorio.
 
 `EKLYPSE_LOG=1` añade detalle al registro.
 

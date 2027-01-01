@@ -32,7 +32,7 @@ use eklypse_core::protocol::{Event, Request, receive, send};
 use eklypse_core::raster::{Mark, mark};
 
 pub use preview::{Drawing, Joypad};
-pub use sounds::{Activity, Ear, Microphone, Program, Sound};
+pub use sounds::{Activity, Ear, Microphone, Mixer, Program, Sound};
 
 /// Lo que la ventana necesita saber al arrancar.
 pub struct Options {

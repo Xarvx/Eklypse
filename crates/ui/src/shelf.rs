@@ -18,7 +18,7 @@ use egui::{ColorImage, Context, TextureFilter, TextureHandle, TextureId, Texture
 use eklypse_core::clip::{self, shot};
 use eklypse_core::game::fnv1a;
 use eklypse_core::i18n::T;
-use eklypse_core::library::Library;
+use eklypse_core::library::{Library, Origin};
 use eklypse_core::paths::Paths;
 use eklypse_core::store::write_atomic;
 use eklypse_mp4::Movie;
@@ -358,9 +358,9 @@ impl Shelf {
         Ok(target)
     }
 
-    /// Un recorte recién hecho hereda la carpeta de su clip.
-    pub fn inherit(&mut self, from: &str, clip: &Clip) {
-        if let Err(e) = self.library.inherit(from, &clip.id, T::EditorSuffix.s()) {
+    /// Una copia recién hecha hereda la carpeta de su clip.
+    pub fn inherit(&mut self, from: &str, clip: &Clip, origin: Origin) {
+        if let Err(e) = self.library.inherit(from, &clip.id, T::EditorSuffix.s(), origin) {
             log::warn!("el recorte se queda sin carpeta: {e}");
         }
     }

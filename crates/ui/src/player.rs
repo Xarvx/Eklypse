@@ -269,6 +269,14 @@ mod win {
             }
         }
 
+        /// De 0 a 1.
+        pub fn set_volume(&self, volume: f32) {
+            // SAFETY: llamada sin punteros.
+            unsafe {
+                let _ = self.engine.SetVolume(f64::from(volume.clamp(0.0, 1.0)));
+            }
+        }
+
         /// El fotograma actual a `size` píxeles, o `None` si no ha cambiado.
         pub fn frame(&mut self, size: (u32, u32)) -> Option<ColorImage> {
             if !self.ready() || size.0 < 2 || size.1 < 2 {
@@ -405,6 +413,10 @@ mod other {
         }
 
         pub fn pause(&self) {
+            match *self {}
+        }
+
+        pub fn set_volume(&self, _: f32) {
             match *self {}
         }
 

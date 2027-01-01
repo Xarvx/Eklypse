@@ -34,9 +34,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::PCWSTR;
 
 use super::audio::Listener;
-use super::encoder::{Encoder, Settings};
+use super::encoder::{Encoder, Settings, Still};
 use super::gpu::{Converter, Gpu};
-use super::layer::Overlay;
+use super::layer::{Layer, Overlay};
 use super::screen::{Grab, Screen};
 use super::window::{Window, borderless};
 use super::{Owned, now};
@@ -287,6 +287,34 @@ const RETURN: i64 = SECOND / 3;
 /// Cada cuánto se anotan en el registro las imágenes perdidas.
 const COUNT: i64 = 60 * SECOND;
 
+/// Cuánto de lo último que se ha guardado es una imagen quieta, con el juego en segundo
+/// plano. Si llenara el búfer, se perdería lo que se estaba jugando.
+#[derive(Debug, Default)]
+struct Behind {
+    /// En la línea de tiempo del vídeo.
+    spans: Vec<(i64, i64)>,
+    since: Option<i64>,
+}
+
+impl Behind {
+    /// Queda sitio para más en un clip de ese largo: como mucho, la mitad.
+    fn fits(&self, now: i64, clip: i64) -> bool {
+        let current = self.since.map(|since| (since, now));
+        let held = self.spans.iter().copied().chain(current);
+        let held: i64 = held.map(|(a, b)| (b - a.max(now - clip)).max(0)).sum();
+        held < clip / 2
+    }
+
+    fn start(&mut self, now: i64) {
+        self.since = Some(now);
+    }
+
+    fn end(&mut self, now: i64, clip: i64) {
+        self.spans.retain(|(_, end)| *end > now - clip);
+        self.spans.extend(self.since.take().map(|since| (since, now)));
+    }
+}
+
 /// Una captura en marcha con un tamaño de imagen fijo.
 struct Live {
     // El orden importa: primero se para el audio y al final se suelta la GPU.
@@ -307,6 +335,10 @@ struct Live {
     /// Se quiere ver el cursor en los clips.
     cursor: bool,
     front: Front,
+    behind: Behind,
+    /// Últimas imágenes del juego, a la espera de ponerles encima el aviso de que está
+    /// en segundo plano.
+    stills: Vec<Still>,
     /// Cambio de tamaño visto una vez, a la espera de confirmarse.
     resized: bool,
     crop: RECT,
@@ -443,6 +475,8 @@ impl Live {
             region,
             cursor: capture.cursor,
             front: seen,
+            behind: Behind::default(),
+            stills: Vec::new(),
             resized: false,
             crop,
             info,
@@ -501,13 +535,7 @@ impl Live {
         };
         let turn = self.cadence.turn(sight, timeline.current());
         self.due = timeline.real(turn.wake);
-        for slot in turn.repeats {
-            let time = self.cadence.time_of(slot);
-            self.encoder.repeat(time)?;
-            if let Some(twin) = &mut self.twin {
-                twin.repeat(time)?;
-            }
-        }
+        self.repeat(turn.repeats)?;
         if let (Some(time), Grab::Frame(texture, ..) | Grab::Pointer(texture)) =
             (turn.draw, &grabbed)
         {
@@ -525,6 +553,83 @@ impl Live {
             self.start_recording(job, report);
         }
         self.housekeeping(job, watch, report, real)
+    }
+
+    /// La imagen se ha quedado quieta porque el juego está en segundo plano.
+    fn is_still(&self) -> bool {
+        self.behind.since.is_some()
+    }
+
+    /// Se puede seguir con la última imagen del juego en lugar de parar.
+    fn can_hold(&self, job: &Job) -> bool {
+        // SAFETY: consulta que admite ventanas ya cerradas.
+        let open = unsafe { IsWindow(Some(window_of(job))).as_bool() };
+        let clip = i64::from(job.capture.seconds) * SECOND;
+        job.capture.behind
+            && !job.is_desktop()
+            && open
+            && self.announced
+            && (!self.shared.recording().is_empty()
+                || self.behind.fits(self.shared.timeline.current(), clip))
+    }
+
+    /// Deja la imagen quieta o la suelta.
+    fn hold_still(&mut self, job: &Job, on: bool) {
+        let now = self.shared.timeline.current();
+        if on {
+            let videos = [Some(&self.encoder), self.twin.as_ref()];
+            self.stills = videos.into_iter().flatten().filter_map(Encoder::last).collect();
+            self.behind.start(now);
+        } else {
+            self.stills.clear();
+            self.behind.end(now, i64::from(job.capture.seconds) * SECOND);
+        }
+    }
+
+    /// Un paso sin mirar la pantalla: el sonido sigue y la imagen se repite.
+    fn still(&mut self, job: &Job, watch: bool, report: &Reporter) -> Result<()> {
+        self.rest()?;
+        let current = self.shared.timeline.current();
+        let sight = if self.stills.is_empty() { Sight::Nothing } else { Sight::Image(current) };
+        let turn = self.cadence.turn(sight, current);
+        self.due = self.shared.timeline.real(turn.wake);
+        self.repeat(turn.repeats)?;
+        if let Some(time) = turn.draw {
+            let size = (self.info.width, self.info.height);
+            let drawn = self.cover(size, time);
+            // Sin el aviso también vale: lo importante es no cortar.
+            drawn.unwrap_or_else(|e| log::warn!("sin aviso de segundo plano: {e:#}"));
+            self.stills.clear();
+        }
+        self.chores(job, watch, report, now());
+        Ok(())
+    }
+
+    /// Pone el aviso encima de la última imagen del juego.
+    fn cover(&mut self, size: (u32, u32), time: i64) -> Result<()> {
+        // Se usa una vez cada mucho: no merece la pena tenerlo guardado.
+        let mut converter = Converter::over(&self.gpu, size, self.info.fps)?;
+        let notice = Layer::behind(&self.gpu, size)?;
+        let whole = RECT { left: 0, top: 0, right: size.0 as i32, bottom: size.1 as i32 };
+        let videos = [Some(&mut self.encoder), self.twin.as_mut()];
+        for (encoder, still) in videos.into_iter().flatten().zip(&self.stills) {
+            let Some((sample, target, slice)) = encoder.blank() else { continue };
+            let source = (&still.texture, still.slice);
+            converter.convert(source, whole, Some(&notice), None, &target, slice)?;
+            encoder.feed(sample, time)?;
+        }
+        Ok(())
+    }
+
+    fn repeat(&mut self, slots: std::ops::Range<i64>) -> Result<()> {
+        for slot in slots {
+            let time = self.cadence.time_of(slot);
+            self.encoder.repeat(time)?;
+            if let Some(twin) = &mut self.twin {
+                twin.repeat(time)?;
+            }
+        }
+        Ok(())
     }
 
     /// Duerme hasta que pueda haber otra imagen. Si al codificador le quedan en
@@ -554,7 +659,7 @@ impl Live {
             let Some(encoder) = encoder else { continue };
             // Si uno no da abasto, el otro sigue.
             let Some((sample, target, slice)) = encoder.blank() else { continue };
-            self.converter.convert(texture, self.crop, controls, cursor, &target, slice)?;
+            self.converter.convert((texture, 0), self.crop, controls, cursor, &target, slice)?;
             encoder.feed(sample, time)?;
         }
         Ok(())
@@ -625,13 +730,8 @@ impl Live {
         self.encoder.tally.dropped + self.twin.as_ref().map_or(0, |twin| twin.tally.dropped)
     }
 
-    fn housekeeping(
-        &mut self,
-        job: &Job,
-        watch: bool,
-        report: &Reporter,
-        real: i64,
-    ) -> Result<Step> {
+    /// Lo que hay que atender se vea o no el juego.
+    fn chores(&mut self, job: &Job, watch: bool, report: &Reporter, real: i64) {
         self.run_saves(job, report, real);
         if watch && real >= self.next_status {
             self.next_status = real + SECOND;
@@ -656,6 +756,16 @@ impl Live {
         if failed {
             self.stop_recording(report);
         }
+    }
+
+    fn housekeeping(
+        &mut self,
+        job: &Job,
+        watch: bool,
+        report: &Reporter,
+        real: i64,
+    ) -> Result<Step> {
+        self.chores(job, watch, report, real);
         if real < self.next_check {
             return Ok(Step::Continue);
         }
@@ -1039,33 +1149,47 @@ impl Server {
 
     /// Para o reanuda la captura según lo que se sepa en este momento.
     fn settle(&mut self) {
-        let mut stop = self.stopped();
-        let Some(live) = &mut self.live else { return };
-        let paused = live.shared.timeline.is_paused();
-        if paused && !stop && live.sees_all() {
+        let mut away = self.stopped();
+        let (Some(live), Some(job)) = (&mut self.live, &self.job) else { return };
+        let (paused, still) = (live.shared.timeline.is_paused(), live.is_still());
+        if (paused || still) && !away && live.sees_all() {
             // La ventana de la que se vuelve aún se ve un instante.
-            stop = now() - *self.back.get_or_insert_with(now) < RETURN;
+            away = now() - *self.back.get_or_insert_with(now) < RETURN;
         } else {
             self.back = None;
         }
-        if paused == stop {
+        // Con el juego en segundo plano se sigue con su última imagen, si se puede.
+        let hold = away && !self.paused && live.can_hold(job);
+        let stop = away && !hold;
+        if (paused, still) == (stop, hold) {
             return;
         }
-        self.back = None;
+        if !away {
+            self.back = None;
+        }
         // Sin esto en el registro, no habría forma de saber por qué falta algo.
         log::info!(
             "{}",
             match () {
+                () if hold => "el juego está en segundo plano: se sigue con su última imagen",
                 () if !stop => "sigue la captura",
                 () if self.paused => "en pausa a petición del usuario",
                 () => "en pausa: el juego no está delante",
             }
         );
+        if still && !hold {
+            live.hold_still(job, false);
+        }
         live.shared.timeline.set_paused(stop);
-        if let Some(overlay) = live.overlay.as_mut().filter(|_| stop) {
+        if hold && !still {
+            live.hold_still(job, true);
+        }
+        if let Some(overlay) = live.overlay.as_mut().filter(|_| away) {
             overlay.rest();
         }
-        if let Some(listener) = &live.listener {
+        if paused != stop
+            && let Some(listener) = &live.listener
+        {
             listener.wake();
         }
         live.due = now();
@@ -1084,6 +1208,14 @@ impl Server {
             }
             return;
         };
+        if live.is_still() {
+            if let Err(e) = live.still(job, self.watch, report) {
+                log::error!("captura interrumpida: {e:#}");
+                self.keep_recording = self.close(report);
+                self.retry = now() + SECOND;
+            }
+            return;
+        }
         // Si acaba de volver, `settle` la reanuda antes del próximo paso.
         if stopped || live.shared.timeline.is_paused() {
             live.run_saves(job, report, now());
@@ -1205,6 +1337,25 @@ mod tests {
         assert_eq!(look(Some(7)), Front::Other);
         assert_eq!(look(None), Front::Other, "que no haya nada delante no es haber vuelto");
         assert_eq!(look(Some(70)), Front::Game);
+    }
+
+    #[test]
+    fn la_imagen_quieta_no_llena_el_clip() {
+        let clip = 30 * SECOND;
+        let mut behind = Behind::default();
+        behind.start(100 * SECOND);
+        assert!(behind.fits(114 * SECOND, clip));
+        assert!(!behind.fits(115 * SECOND, clip));
+        behind.end(115 * SECOND, clip);
+        // Volver un momento no da otra mitad entera.
+        behind.start(118 * SECOND);
+        assert!(!behind.fits(118 * SECOND, clip));
+        // Según lo de antes va quedando atrás, vuelve a haber sitio.
+        behind.end(118 * SECOND, clip);
+        behind.start(140 * SECOND);
+        assert!(behind.fits(145 * SECOND, clip));
+        behind.end(150 * SECOND, clip);
+        assert_eq!(behind.spans.len(), 1, "lo viejo no se acumula");
     }
 
     #[test]

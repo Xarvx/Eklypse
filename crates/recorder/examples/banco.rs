@@ -14,6 +14,9 @@
 //! `esconde=si` la encoge un momento hasta no dejar nada que grabar y luego la
 //! cambia por otra igual, como hacen algunos juegos: la captura debe seguir sola.
 //!
+//! `detras=si` deja el juego en segundo plano un momento sin parar: el vídeo debe seguir con
+//! la última imagen y el aviso, y el sonido, igual. `quieta=archivo` guarda esa imagen, en NV12.
+//!
 //! Con `juego=Nombre.exe` graba la ventana de un programa que ya esté abierto,
 //! sin abrir nada ni molestarle, y cuenta qué ha sido de cada imagen. Con
 //! `escritorio=si` graba así la pantalla principal entera.
@@ -521,6 +524,7 @@ mod bench {
             buffer: if get("disco") == "si" { Buffer::Disk } else { Buffer::Memory },
             // Quien esté usando el equipo pasaría el ratón sobre el código de barras.
             cursor: get("oculta") != "si",
+            behind: get("detras") == "si",
             ..Capture::default()
         };
         let controls = get("controles");
@@ -666,7 +670,8 @@ mod bench {
         let (cpu0, t0) = (cpu(), Instant::now());
         std::thread::sleep(Duration::from_millis(1500));
         let idle = (cpu() - cpu0).as_secs_f64() / t0.elapsed().as_secs_f64();
-        println!("en pausa: {:.2} % de un núcleo", idle * 100.0);
+        let state = if get("detras") == "si" { "con la imagen quieta" } else { "en pausa" };
+        println!("{state}: {:.2} % de un núcleo", idle * 100.0);
         orders.send(Order::Foreground(true))?;
         std::thread::sleep(Duration::from_secs(1));
 
@@ -835,7 +840,9 @@ mod bench {
         let frames = video(&clip.path)?;
         ensure!(frames.len() > 10, "solo {} imágenes", frames.len());
         // Una ventana recién abierta sale en negro hasta que se pinta.
-        let hides = std::env::args().any(|a| a == "esconde=si");
+        // Y en la imagen quieta, oscurecida, el código no se lee.
+        let still = std::env::args().any(|a| a == "detras=si");
+        let hides = still || std::env::args().any(|a| a == "esconde=si");
         let painted: Vec<&Frame> = frames.iter().filter(|f| f.number > 0 || !hides).collect();
         let numbers: Vec<i64> = painted.iter().map(|f| i64::from(f.number)).collect();
         let steps: Vec<i64> = numbers.windows(2).map(|w| w[1] - w[0]).collect();
@@ -856,6 +863,11 @@ mod bench {
             println!("  fuera de orden a los {:.2} s: {near:?}", painted[i].time as f64 / 1e7);
         }
         ensure!(back == 0, "{back} imágenes fuera de orden");
+        if still {
+            let held = (frames.len() - painted.len()) as f32 / fps as f32;
+            println!("  {held:.2} s con la última imagen y el aviso");
+            ensure!((1.0..2.2).contains(&held), "la imagen quieta no dura lo que debe");
+        }
         let count = |test: fn(&Frame) -> bool| frames.iter().filter(|f| test(f)).count();
         // Las primeras pueden ser de antes de que la ventana se pinte.
         let with = count(|f| f.drawn > 8.0);
@@ -1234,6 +1246,7 @@ mod bench {
         let mut frames = Vec::new();
         let args: Vec<String> = std::env::args().collect();
         let mut photo = args.iter().find_map(|a| a.strip_prefix("foto="));
+        let mut still = args.iter().find_map(|a| a.strip_prefix("quieta="));
         each(&source, |time, data| {
             // El alto real puede ir relleno hasta un múltiplo de 16.
             let stride = data.len() * 2 / 3 / height.next_multiple_of(16);
@@ -1264,6 +1277,10 @@ mod bench {
                 let part = CONTROLS.1.flat_map(|y| CONTROLS.0.map(move |x| (x, y)));
                 std::fs::write(path, part.map(|(x, y)| luma(x, y)).collect::<Vec<_>>())?;
                 photo = None;
+            }
+            if let Some(path) = still.filter(|_| number == 0 && time > 20_000_000) {
+                std::fs::write(path, data)?;
+                still = None;
             }
             let flash = luma(100, FLASH_TOP + 50) > 128;
             frames.push(Frame { time, number, flash, drawn, lit });

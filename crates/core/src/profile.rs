@@ -155,6 +155,8 @@ pub struct Capture {
     pub timing: Timing,
     pub method: Method,
     pub cursor: bool,
+    /// Con el juego en segundo plano, seguir con su última imagen y el sonido.
+    pub behind: bool,
     pub buffer: Buffer,
 }
 
@@ -171,6 +173,7 @@ impl Default for Capture {
             timing: Timing::Constant,
             method: Method::Auto,
             cursor: true,
+            behind: true,
             buffer: Buffer::Auto,
         }
     }

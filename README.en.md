@@ -19,7 +19,10 @@ Eklypse recognizes the game you open and keeps its last seconds in memory. When 
 - **Your controls on the video.** Keyboard, mouse or controller, drawn in a corner and lighting up as you use them. If you like, the same clip is saved without them too.
 - **You choose what's heard.** Out of the box you hear everything that plays, calls included. The game, your voice and every program, such as your calls or your music, each with its own switch and volume. What's on is heard and what's off isn't, even if it's playing. You can change it mid-game, and each one can also have its own track for editing later.
 - **The game or the whole desktop.** To record something else, switch to the full screen. When you quit Eklypse it goes back to games, unless you ask it to stay that way.
-- **Lossless trimming.** The editor cuts the video without encoding it again.
+- **Lossless trimming.** The editor cuts the video without encoding it again. Save the change to the same clip or to a copy.
+- **Trimmed too much? Go back.** The full clip is kept for 7 days and comes back from the trim itself. You can change how long, or turn it off.
+- **Change the sound of a finished clip.** As a whole or, if you recorded everything on its own track, track by track: the game, your voice, the call.
+- **Leaving the game doesn't cut the recording.** Its last frame stays with a notice on top, the sound goes on and your other windows don't show.
 - **Local profiles.** Each one keeps its quality, shortcuts, look and folder, and has an emblem you draw. A game can switch to its own when it opens.
 - **Motion your way.** Turn animations off by group, speed them up, or follow what Windows says.
 - **Nothing leaves your computer.** No accounts, no telemetry. There are only two possible connections: asking Steam for missing covers and checking GitHub for a new version. You can turn both off.
@@ -42,7 +45,6 @@ Measured on a four-core laptop from 2017 with Windows 10, capturing a real game 
 | --- | --- | --- |
 | Waiting for a game | 6 MB | 0.0% |
 | Capturing the game, your voice and another program | 6 + 177 MB | 1 to 2% |
-| With the game in the background | the same | 0.0% |
 | Window open and idle | 51 MB more | under 0.1% |
 
 These come from one computer. Of the 177 MB, 55 are the 30 seconds of video at medium quality, and almost all the rest is what the graphics driver asks for. Drawing the controls hardly changes them. Saving each clip both with and without them does: that's two videos at once, so those 55 MB become 110 and the processor works about half as hard again. The program is 10 MB and needs nothing else installed.
@@ -82,7 +84,9 @@ cargo build --profile dist
 
 ## Known limits
 
-- On Windows 10 it captures the screen, so it stops while the game is in the background. That's on purpose: otherwise the clip would show your other windows. If that's what you want, choose the whole desktop.
+- With the game in the background you get its last frame, not what happens in it. On Windows 10 it captures the screen, and otherwise the clip would show your other windows. If that's what you want, choose the whole desktop.
+- Without a long recording running, that still frame takes up half the clip at most. That way your last plays are still there when you come back.
+- The volume of each track can only be changed in clips recorded with "Each source on its own track", which is off by default. In the rest you change the whole clip.
 - Recording the desktop covers the main screen only. Any others are left out.
 - The controls also light up with what you type inside the game, such as chat. They stay dark in games opened as administrator, because Windows won't tell other programs about them.
 - The controller has to be Xbox-compatible. A PlayStation one only shows if a program like DS4Windows makes it look like one.

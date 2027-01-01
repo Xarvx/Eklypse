@@ -12,6 +12,7 @@ use eklypse_core::palette::CoverColors;
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::MotionKind;
 use eklypse_core::protocol::{Event, Notice, Problem, Request, Snapshot};
+use eklypse_core::recovery::Recovery;
 use eklypse_core::{Game, Profile, Rgb, Settings};
 
 use crate::icons::{self, Icon};
@@ -42,7 +43,9 @@ pub enum Page {
 impl Page {
     fn from_name(name: &str) -> Self {
         match name {
-            "clips" | "editor" | "full" | "folder" | "picked" | "shot" => Self::Clips,
+            "clips" | "editor" | "mixer" | "recover" | "full" | "folder" | "picked" | "shot" => {
+                Self::Clips
+            }
             "games" => Self::Games,
             "profiles" => Self::Profiles,
             "credits" => Self::Credits,
@@ -127,6 +130,10 @@ impl App {
     }
 
     pub fn go(&mut self, ctx: &Context, page: Page) {
+        // Irse a medias dejaría el guardado sin terminar.
+        if self.editor.as_ref().is_some_and(editor::Editor::saving) {
+            return;
+        }
         if self.page != page || self.editor.is_some() {
             self.page = page;
             self.editor = None;
@@ -137,7 +144,20 @@ impl App {
     /// Abre un clip y lo apunta como el último visto.
     pub fn watch_clip(&mut self, ctx: &Context, clip: Clip) {
         self.shelf.library.last.clone_from(&clip.id);
-        self.editor = Some(editor::Editor::open(ctx, clip));
+        self.editor = Some(self.edit(ctx, clip));
+    }
+
+    /// Prepara un clip para verlo, y mira si se puede recuperar su versión completa.
+    pub fn edit(&self, ctx: &Context, clip: Clip) -> editor::Editor {
+        let origin = self.shelf.library.origin(&clip.id);
+        let full = origin.and_then(|o| self.recovery().find(&o.id));
+        let mut editor = editor::Editor::open(ctx, clip, self.sounds.source());
+        editor.full_version = full;
+        editor
+    }
+
+    pub fn recovery(&self) -> Recovery {
+        Recovery::new(&self.paths.config)
     }
 
     /// Pregunta por otra carpeta con clips y la suma a las que se miran.
@@ -269,6 +289,12 @@ impl App {
 
     /// Al abrirse la ventana: novedades, un consejo y mirar si hay otra versión.
     fn greet(&mut self, ctx: &Context) {
+        if self.demo.is_none() {
+            let (recovery, settings) = (self.recovery(), self.model.settings.clone());
+            std::thread::spawn(move || {
+                recovery.sweep(&settings, false, chrono::Utc::now().timestamp())
+            });
+        }
         self.news = self.model.settings.news;
         self.tip = Tip::next(&self.model.settings);
         if self.demo.is_none() && self.model.settings.updates {

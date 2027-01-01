@@ -272,6 +272,9 @@ fn controls(app: &mut App, ui: &mut Ui, skin: &Skin, status: &Status) {
             Some((format!("{what}. {fix}."), skin.danger))
         }
         Phase::Paused => Some((T::StatePaused.s().into(), skin.dim)),
+        Phase::Away if can_save && app.profile().capture.behind => {
+            Some((T::StateBehind.s().into(), skin.dim))
+        }
         Phase::Away => Some((T::StateAway.s().into(), skin.dim)),
         _ if !can_save => Some((T::StateStarting.s().into(), skin.dim)),
         _ => None,

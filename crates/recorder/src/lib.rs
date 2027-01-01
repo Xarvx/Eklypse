@@ -15,7 +15,8 @@ mod win;
 
 #[cfg(windows)]
 pub use win::{
-    Device, Ear, Pads, Program, Sound, controls, encoders, microphones, programs, run, shoot, text,
+    Device, Ear, Listener, Pads, Program, Sound, controls, encoders, microphones, programs, remix,
+    run, shoot, text, voices,
 };
 
 #[cfg(not(windows))]

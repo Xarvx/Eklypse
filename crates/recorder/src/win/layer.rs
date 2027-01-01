@@ -6,6 +6,7 @@
 use anyhow::Result;
 use eklypse_core::Rgb;
 use eklypse_core::controls::{Panel, Scene, Which, place};
+use eklypse_core::i18n::T;
 use eklypse_core::profile::{Controls, Corner};
 use eklypse_core::protocol::Job;
 use eklypse_core::raster::Stamp;
@@ -93,6 +94,43 @@ impl Layer {
                 gpu.context.UpdateSubresource(&self.texture, 0, Some(&part), data, row, 0);
             }
         }
+    }
+}
+
+impl Layer {
+    /// Oscurece la imagen y dice en medio que el juego está en segundo plano.
+    pub fn behind(gpu: &Gpu, frame: (u32, u32)) -> Result<Self> {
+        /// Cuánto se oscurece.
+        const SHADE: u32 = 128;
+        let (width, height) = (frame.0 as usize, frame.1 as usize);
+        let size = (frame.1 as f32 * 0.045).clamp(14.0, 96.0);
+        let words = text::line(T::GameBehind.s(), size, WEIGHT, frame.0 as i32 * 9 / 10)?;
+        let mut pixels = vec![SHADE << 24; width * height];
+        let (left, top) = ((width - words.width) / 2, height.saturating_sub(words.height()) / 2);
+        for (y, row) in words.pixels.chunks_exact(words.width).enumerate() {
+            let Some(line) = pixels.get_mut((top + y) * width + left..) else { break };
+            for (pixel, ink) in line.iter_mut().zip(row) {
+                // Blanco encima del velo, sin premultiplicar.
+                let ink = u32::from(*ink);
+                let alpha = SHADE + (255 - SHADE) * ink / 255;
+                *pixel = (alpha << 24) | ((ink * 255 / alpha) * 0x01_0101);
+            }
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: frame.0,
+            Height: frame.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC { Count: 1, Quality: 0 },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: D3D11_BIND_RENDER_TARGET.0 as u32,
+            ..Default::default()
+        };
+        // SAFETY: los mismos datos vistos como bytes.
+        let bytes = unsafe { std::slice::from_raw_parts(pixels.as_ptr().cast(), pixels.len() * 4) };
+        let whole = RECT { left: 0, top: 0, right: frame.0 as i32, bottom: frame.1 as i32 };
+        Ok(Self { texture: gpu.texture(&desc, Some(bytes))?, from: whole, to: whole })
     }
 }
 

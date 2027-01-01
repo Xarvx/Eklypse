@@ -158,6 +158,20 @@ const SOUND: eklypse_ui::Sound = eklypse_ui::Sound {
         let ear = eklypse_recorder::Ear::open(device);
         Box::new(move || ear.peak())
     },
+    voices: eklypse_recorder::voices,
+    remix: eklypse_recorder::remix,
+    listen: |clip, levels| {
+        struct Listener(eklypse_recorder::Listener);
+        impl eklypse_ui::Mixer for Listener {
+            fn set(&self, levels: &eklypse_core::clip::Levels, volume: f32) {
+                self.0.set(levels, volume);
+            }
+            fn follow(&self, time: Option<f64>) {
+                self.0.follow(time);
+            }
+        }
+        Some(Box::new(Listener(eklypse_recorder::Listener::open(clip, levels))))
+    },
 };
 
 #[cfg(not(windows))]
@@ -165,6 +179,9 @@ const SOUND: eklypse_ui::Sound = eklypse_ui::Sound {
     microphones: Vec::new,
     programs: |_| Vec::new(),
     ear: |_| Box::new(|| None),
+    voices: |_, _| None,
+    remix: |input, output, from, to, _| eklypse_mp4::trim(input, output, from, to),
+    listen: |_, _| None,
 };
 
 #[cfg(windows)]
@@ -208,6 +225,14 @@ fn central(paths: Paths, open: bool) -> anyhow::Result<()> {
     let Some(single) = win::claim(&paths.config, open) else { return Ok(()) };
     logger::start(&paths.log(), "central", true);
     win::install::sweep();
+    let recovery = eklypse_core::recovery::Recovery::new(&paths.config);
+    let settings = eklypse_core::store::Store::new(&paths.config).load_settings();
+    std::thread::spawn(move || {
+        let gone = recovery.sweep(&settings, true, chrono::Utc::now().timestamp());
+        if gone > 0 {
+            log::info!("versiones completas que ya no hacían falta: {gone}");
+        }
+    });
     let restart = win::run(|locale| brain::Brain::new(paths, locale), open)?;
     drop(single);
     if restart {

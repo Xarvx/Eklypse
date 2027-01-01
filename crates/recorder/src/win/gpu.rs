@@ -125,7 +125,7 @@ pub struct Converter {
     /// de las que hacen falta.
     layers: usize,
     /// Últimas vistas creadas: las texturas se repiten en cada fotograma.
-    views: Vec<(*mut core::ffi::c_void, ID3D11VideoProcessorInputView)>,
+    views: Vec<(*mut core::ffi::c_void, u32, ID3D11VideoProcessorInputView)>,
     /// Lo mismo para las de salida, que también distinguen la capa.
     targets: Vec<(*mut core::ffi::c_void, u32, ID3D11VideoProcessorOutputView)>,
 }
@@ -186,21 +186,39 @@ impl Converter {
         }
     }
 
+    /// Para poner algo encima de una imagen ya convertida, sin cambiarle nada más.
+    pub fn over(gpu: &Gpu, size: (u32, u32), fps: u32) -> Result<Self> {
+        let converter = Self::new(gpu, size, size, fps)?;
+        // SAFETY: llamada COM corriente.
+        unsafe {
+            converter.context.cast::<ID3D11VideoContext1>()?.VideoProcessorSetStreamColorSpace1(
+                &converter.processor,
+                0,
+                DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+            );
+        }
+        Ok(converter)
+    }
+
     /// Se puede poner algo encima del vídeo.
     pub fn can_layer(&self) -> bool {
         self.layers > 0
     }
 
-    fn input_view(&mut self, texture: &ID3D11Texture2D) -> Result<ID3D11VideoProcessorInputView> {
+    fn input_view(
+        &mut self,
+        texture: &ID3D11Texture2D,
+        slice: u32,
+    ) -> Result<ID3D11VideoProcessorInputView> {
         let key = texture.as_raw();
-        if let Some((_, view)) = self.views.iter().find(|(k, _)| *k == key) {
+        if let Some((.., view)) = self.views.iter().find(|(k, s, _)| (*k, *s) == (key, slice)) {
             return Ok(view.clone());
         }
         let desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
             FourCC: 0,
             ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
             Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
-                Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 },
+                Texture2D: D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: slice },
             },
         };
         let mut view = None;
@@ -218,7 +236,7 @@ impl Converter {
         if self.views.len() >= 8 {
             self.views.remove(0);
         }
-        self.views.push((key, view.clone()));
+        self.views.push((key, slice, view.clone()));
         Ok(view)
     }
 
@@ -260,11 +278,11 @@ impl Converter {
         Ok(view)
     }
 
-    /// Dibuja `source` (recortado a `crop`) y encima lo que toque: los controles y el
+    /// Dibuja `source` (una parte de la textura, recortada a `crop`) y encima lo que toque: los controles y el
     /// cursor.
     pub fn convert(
         &mut self,
-        source: &ID3D11Texture2D,
+        (source, part): (&ID3D11Texture2D, u32),
         crop: RECT,
         controls: Option<&Layer>,
         cursor: Option<(&CursorImage, (i32, i32))>,
@@ -281,14 +299,14 @@ impl Converter {
         let dest = RECT { left: dx, top: dy, right: dx + dw, bottom: dy + dh };
 
         // De abajo arriba. Si no caben todas, se queda sin sitio el cursor.
-        let mut layers = vec![(self.input_view(source)?, crop, dest)];
+        let mut layers = vec![(self.input_view(source, part)?, crop, dest)];
         if let Some(layer) = controls.filter(|_| layers.len() <= self.layers) {
-            layers.push((self.input_view(&layer.texture)?, layer.from, layer.to));
+            layers.push((self.input_view(&layer.texture, 0)?, layer.from, layer.to));
         }
         if let Some((image, at)) = cursor.filter(|_| layers.len() <= self.layers)
             && let Some((from, to)) = place_cursor(image, at, crop, dest, scale)
         {
-            layers.push((self.input_view(&image.texture)?, from, to));
+            layers.push((self.input_view(&image.texture, 0)?, from, to));
         }
         let out = self.output_view(target, slice)?;
         let (context, processor) = (&self.context, &self.processor);

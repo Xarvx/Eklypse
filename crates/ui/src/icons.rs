@@ -25,6 +25,10 @@ pub enum Icon {
     Full,
     FullExit,
     Plus,
+    Speaker,
+    SpeakerOff,
+    /// Los mandos de una mesa de mezclas.
+    Mixer,
     Minimize,
     Maximize,
     Restore,
@@ -136,6 +140,23 @@ pub fn paint(painter: &Painter, rect: Rect, icon: Icon, color: Color32) {
         Icon::Plus => {
             line(&[(8.0, 3.2), (8.0, 12.8)]);
             line(&[(3.2, 8.0), (12.8, 8.0)]);
+        }
+        Icon::Speaker | Icon::SpeakerOff => {
+            closed(&[(2.4, 6.0), (4.8, 6.0), (8.0, 3.2), (8.0, 12.8), (4.8, 10.0), (2.4, 10.0)]);
+            if icon == Icon::Speaker {
+                line(&[(10.4, 5.8), (11.4, 8.0), (10.4, 10.2)]);
+                line(&[(12.4, 4.0), (14.0, 8.0), (12.4, 12.0)]);
+            } else {
+                line(&[(10.6, 6.0), (14.4, 10.0)]);
+                line(&[(14.4, 6.0), (10.6, 10.0)]);
+            }
+        }
+        Icon::Mixer => {
+            for (x, y) in [(3.6, 10.2), (8.0, 5.4), (12.4, 8.6)] {
+                line(&[(x, 2.8), (x, y - 1.6)]);
+                line(&[(x, y + 1.6), (x, 13.2)]);
+                painter.circle_stroke(at(x, y), 1.6 * unit, stroke);
+            }
         }
         Icon::Minimize => line(&[(3.4, 8.5), (12.6, 8.5)]),
         Icon::Maximize => closed(&[(3.8, 3.8), (12.2, 3.8), (12.2, 12.2), (3.8, 12.2)]),

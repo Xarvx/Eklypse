@@ -2,20 +2,24 @@
 //!
 //! Recortar no vuelve a comprimir: se copian los datos tal cual, así que es
 //! instantáneo y no pierde calidad. A cambio, el inicio se ajusta al medio
-//! segundo más cercano, que es donde hay una imagen completa.
+//! segundo más cercano, que es donde hay una imagen completa. Si se cambia el
+//! volumen, solo se rehace el sonido.
 
 use std::fs::File;
 use std::io::{self, BufReader};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, channel};
 use std::thread;
 
 use egui::{
-    Align, Align2, Color32, Context, CursorIcon, Id, Key, Layout, Popup, Rect, Sense, Stroke,
-    TextureHandle, TextureId, TextureOptions, Ui, UiBuilder, Vec2, ViewportCommand, pos2, vec2,
+    Align, Align2, Color32, Context, CursorIcon, Id, Key, Layout, Popup, PopupCloseBehavior, Rect,
+    Response, Sense, Stroke, TextureHandle, TextureId, TextureOptions, Ui, UiBuilder, Vec2,
+    ViewportCommand, pos2, vec2,
 };
-use eklypse_core::clip::{decimal, duration, free_path, size, when};
+use eklypse_core::clip::{Levels, decimal, duration, free_path, size, when};
 use eklypse_core::i18n::{Lang, T};
+use eklypse_core::library::Origin;
+use eklypse_core::recovery::{Full, rename as move_file};
 use eklypse_mp4::Movie;
 
 use crate::app::{App, Page};
@@ -24,6 +28,7 @@ use crate::pages::clips;
 use crate::player::Player;
 use crate::shelf::{Clip, Picture};
 use crate::skin::{Skin, body, mix, strong};
+use crate::sounds::{Mixer, Sound};
 use crate::widgets::{self, Tone, button, icon_button, icon_button_tinted, text};
 use crate::{strip, sys};
 
@@ -64,15 +69,31 @@ pub struct Editor {
     pub full: bool,
     /// Cuándo se movió el ratón por última vez.
     stirred: f64,
-    cutting: Option<Receiver<io::Result<PathBuf>>>,
+    saving: Option<Saving>,
+    /// La versión completa de este recorte, si aún se puede recuperar.
+    pub full_version: Option<Full>,
+    sound: Sound,
+    /// Lo que tiene pista propia. `None` si no se puede cambiar cómo suena.
+    voices: Option<Vec<String>>,
+    levels: Levels,
+    /// Lo que suena cuando el reproductor solo no basta.
+    mixer: Option<Box<dyn Mixer>>,
+}
+
+/// Un guardado en marcha.
+struct Saving {
+    /// El archivo nuevo y dónde empieza de verdad dentro de este clip.
+    done: Receiver<io::Result<(PathBuf, f32)>>,
+    /// Va a ocupar el sitio de este clip.
+    replace: bool,
 }
 
 impl Editor {
-    pub fn open(ctx: &Context, clip: Clip) -> Self {
-        let keys = File::open(&clip.path)
-            .and_then(|f| Movie::read(&mut BufReader::new(f)))
-            .map(|m| m.keys().iter().map(|k| *k as f32).collect())
-            .unwrap_or_default();
+    pub fn open(ctx: &Context, clip: Clip, sound: Sound) -> Self {
+        let movie = File::open(&clip.path).and_then(|f| Movie::read(&mut BufReader::new(f)));
+        let movie = movie.ok().filter(|_| !clip.shot);
+        let keys = movie.as_ref().map(|m| m.keys().iter().map(|k| *k as f32).collect());
+        let voices = movie.and_then(|m| (sound.voices)(&m.tracks, &m.tags.tool));
         let plays = !clip.shot && clip.path.is_file();
         let player = plays.then(|| Player::open(&clip.path, ctx));
         let mute = matches!(player, Some(Err(_)));
@@ -81,7 +102,7 @@ impl Editor {
         }
         Self {
             name: clip.title.clone(),
-            keys,
+            keys: keys.unwrap_or_default(),
             from: 0.0,
             to: clip.seconds,
             head: 0.0,
@@ -94,15 +115,48 @@ impl Editor {
             resume: false,
             full: false,
             stirred: ctx.input(|i| i.time),
-            cutting: None,
+            saving: None,
+            full_version: None,
+            sound,
+            levels: Levels::new(voices.as_ref().map_or(0, Vec::len)),
+            voices,
+            mixer: None,
             clip,
         }
     }
 
     /// Uno a medio recortar y sin archivo detrás, para la demostración.
-    pub fn staged(ctx: &Context, clip: Clip) -> Self {
+    pub fn staged(ctx: &Context, clip: Clip, sound: Sound) -> Self {
         let (from, to, head) = (clip.seconds * 0.24, clip.seconds * 0.63, clip.seconds * 0.41);
-        Self { from, to, head, ..Self::open(ctx, clip) }
+        Self { from, to, head, ..Self::open(ctx, clip, sound) }
+    }
+
+    /// Uno que ya se recortó, también para la demostración.
+    pub fn cut_before(ctx: &Context, clip: Clip, sound: Sound) -> Self {
+        let full = Full {
+            id: "demo".into(),
+            file: PathBuf::new(),
+            name: String::new(),
+            by: clip.id.clone(),
+            since: chrono::Utc::now().timestamp(),
+        };
+        Self { full_version: Some(full), ..Self::open(ctx, clip, sound) }
+    }
+
+    /// Abre la mesa de mezclas con algo ya movido, para la demostración.
+    pub fn show_mixer(&mut self, ctx: &Context) {
+        self.voices = (self.sound.voices)(&[], "");
+        self.levels = Levels { whole: 1.0, tracks: vec![1.0, 1.4, 0.35] };
+        Popup::open_id(ctx, mixer_id());
+    }
+
+    pub fn saving(&self) -> bool {
+        self.saving.is_some()
+    }
+
+    /// Hay algo que guardar.
+    fn changed(&self) -> bool {
+        self.trimmed() || self.levels.changed()
     }
 
     fn trimmed(&self) -> bool {
@@ -215,19 +269,44 @@ impl Editor {
         }
     }
 
-    fn cut(&mut self, ctx: &Context) {
+    /// Pone el volumen con el que se oye. Mientras basta con el del reproductor, no hay
+    /// nada más en marcha.
+    fn tune(&mut self, listen: f32) {
+        let Some(player) = &self.player else { return };
+        let volume = self.levels.whole * listen;
+        if !self.levels.uneven() && volume <= 1.0 {
+            self.mixer = None;
+            player.set_volume(volume);
+            return;
+        }
+        if self.mixer.is_none() {
+            self.mixer = (self.sound.listen)(self.clip.path.clone(), self.levels.clone());
+        }
+        let Some(mixer) = &self.mixer else { return };
+        player.set_volume(0.0);
+        mixer.set(&self.levels, listen);
+        let going = player.playing() && !player.seeking();
+        mixer.follow(going.then(|| f64::from(player.time())));
+    }
+
+    /// Guarda lo que se ha dejado, en el sitio de este clip o aparte.
+    fn save(&mut self, ctx: &Context, replace: bool) {
         let (input, from, to) = (self.clip.path.clone(), self.from, self.to);
-        let folder = input.parent().map(PathBuf::from).unwrap_or_default();
-        let stem = format!("{} {}", self.clip.name(), T::EditorSuffix.s());
-        let output = free_path(&folder, &stem, "mp4");
-        let (done, result) = channel();
-        let ctx = ctx.clone();
+        let output = if replace {
+            // Con esta extensión no sale en la biblioteca hasta que ocupe su sitio.
+            input.with_extension("nuevo")
+        } else {
+            let folder = input.parent().unwrap_or(Path::new(""));
+            free_path(folder, &format!("{} ({})", self.clip.name(), T::EditorSuffix.s()), "mp4")
+        };
+        let (outbox, done) = channel();
+        let (ctx, remix, levels) = (ctx.clone(), self.sound.remix, self.levels.clone());
         thread::spawn(move || {
-            let cut = eklypse_mp4::trim(&input, &output, f64::from(from), f64::from(to));
-            let _ = done.send(cut.map(|_| output));
+            let saved = remix(&input, &output, f64::from(from), f64::from(to), &levels);
+            let _ = outbox.send(saved.map(|from| (output, from as f32)));
             ctx.request_repaint();
         });
-        self.cutting = Some(result);
+        self.saving = Some(Saving { done, replace });
     }
 
     fn set_full(&mut self, ctx: &Context, on: bool) {
@@ -251,14 +330,17 @@ enum Next {
 pub fn show(app: &mut App, ui: &mut Ui) {
     let Some(mut editor) = app.editor.take() else { return };
     let ctx = ui.ctx().clone();
-    finish_cut(app, &ctx, &mut editor);
+    finish(app, &ctx, &mut editor);
 
     let [before, after] = neighbours(app, &editor.clip);
     let mut next = Next::Stay;
     if !ctx.text_edit_focused() && !Popup::is_any_open(&ctx) {
         next = keys(&mut editor, &ctx, before, after);
+        volume_keys(app, &ctx);
     }
     editor.follow(&ctx);
+    let library = &app.shelf.library;
+    editor.tune(if library.hush { 0.0 } else { library.volume });
     if !ctx.input(|i| i.pointer.any_down()) {
         editor.release();
     }
@@ -272,6 +354,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         next = asked;
     }
     match next {
+        // Irse a medias dejaría el guardado sin terminar.
+        _ if editor.saving() => app.editor = Some(editor),
         Next::Stay => app.editor = Some(editor),
         Next::Leave => {
             editor.set_full(&ctx, false);
@@ -294,29 +378,196 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     }
 }
 
-fn finish_cut(app: &mut App, ctx: &Context, editor: &mut Editor) {
-    let Some(result) = editor.cutting.as_ref().and_then(|c| c.try_recv().ok()) else { return };
-    editor.cutting = None;
-    match result {
-        Ok(path) => {
-            if let Ok(clip) = Clip::read(&path) {
-                app.shelf.inherit(&editor.clip.id, &clip);
-            }
-            app.shelf.rescan();
-            if let Ok(clip) = app.shelf.read(&path) {
-                let full = editor.full;
-                app.shelf.library.last.clone_from(&clip.id);
-                *editor = Editor::open(ctx, clip);
-                editor.full = full;
-                app.tell(T::EditorSaved.s(), T::EditorSavedHint.s());
-            }
+fn finish(app: &mut App, ctx: &Context, editor: &mut Editor) {
+    let Some(saving) = &editor.saving else { return };
+    let Ok(result) = saving.done.try_recv() else { return };
+    let replace = saving.replace;
+    editor.saving = None;
+    let saved = result.and_then(|(path, from)| {
+        if replace {
+            swap(app, ctx, editor, &path, from)
+        } else {
+            copied(app, ctx, editor, &path, from)
         }
+    });
+    match saved {
+        Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::StorageFull => {
             let (what, fix) = eklypse_core::protocol::Problem::DiskFull.explain();
             app.say(what, fix);
         }
         Err(e) => app.say(T::EditorFailed.s(), e.to_string()),
     }
+}
+
+/// De qué trozo de qué clip completo sale uno nuevo que empieza ahí dentro del que se ve. Y
+/// la versión completa, si está apartada.
+fn origin_of(app: &App, old: &Clip, new: &Clip, from: f32) -> (Origin, Option<Full>) {
+    let to = from + new.seconds;
+    let known = app.shelf.library.origin(&old.id);
+    match known.and_then(|o| Some((o, app.recovery().find(&o.id)?))) {
+        Some((origin, full)) => (origin.inner(from, to), Some(full)),
+        None => (Origin::new(&old.id, from, to), None),
+    }
+}
+
+/// Se ha guardado aparte: se enseña la copia.
+fn copied(
+    app: &mut App,
+    ctx: &Context,
+    editor: &mut Editor,
+    path: &Path,
+    from: f32,
+) -> io::Result<()> {
+    let new = Clip::read(path)?;
+    let (origin, _) = origin_of(app, &editor.clip, &new, from);
+    app.shelf.inherit(&editor.clip.id, &new, origin);
+    show_clip(app, ctx, editor, path)?;
+    app.tell(T::EditorCopied.s(), T::EditorCopiedHint.s());
+    Ok(())
+}
+
+/// El archivo nuevo ocupa el sitio del clip, y el clip se aparta.
+fn swap(
+    app: &mut App,
+    ctx: &Context,
+    editor: &mut Editor,
+    fresh: &Path,
+    from: f32,
+) -> io::Result<()> {
+    let old = editor.clip.clone();
+    let place = || -> io::Result<(Clip, Origin)> {
+        let new = Clip::read(fresh)?;
+        let (origin, full) = origin_of(app, &old, &new, from);
+        let (recovery, now) = (app.recovery(), chrono::Utc::now().timestamp());
+        if full.is_none() && app.model.settings.recover {
+            let full = recovery.keep(&old.path, &old.id, &new.id, now)?;
+            if let Err(e) = move_file(fresh, &old.path) {
+                // Como si no hubiera pasado nada.
+                recovery.restore(&full, &old.path)?;
+                return Err(e);
+            }
+        } else {
+            // Lo que se quita ya está entero en la versión completa, o no se quiere guardar.
+            replace(&old, fresh, |path| move_file(path, &old.path))?;
+            if let Some(full) = full {
+                recovery.renew(&full, &new.id, now)?;
+            }
+        }
+        Ok((new, origin))
+    };
+    // Windows no deja mover un archivo abierto.
+    (editor.player, editor.mixer) = (None, None);
+    match place() {
+        Ok((new, origin)) => {
+            if let Err(e) = app.shelf.library.succeed(&old.id, &new.id, Some(origin)) {
+                log::warn!("el clip guardado pierde su título: {e}");
+            }
+            app.shelf.forget(&Picture::Frame(old.path.clone()));
+            show_clip(app, ctx, editor, &old.path)?;
+            let recover = editor.full_version.is_some();
+            let hint = if recover { T::EditorSavedFull } else { T::EditorSavedBin };
+            app.tell(T::EditorSaved.s(), hint.s());
+            Ok(())
+        }
+        Err(e) => {
+            if old.path.is_file() {
+                let _ = std::fs::remove_file(fresh);
+            }
+            reopen(app, ctx, editor);
+            Err(e)
+        }
+    }
+}
+
+#[cfg(not(test))]
+use sys::trash;
+
+/// Las pruebas no dejan nada en la papelera de nadie.
+#[cfg(test)]
+fn trash(file: &Path) -> io::Result<()> {
+    std::fs::remove_file(file)
+}
+
+/// Aparta un clip, pone otro en su sitio con `put` y, solo si ha ido bien, tira el primero a
+/// la papelera de Windows.
+fn replace(old: &Clip, fresh: &Path, put: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
+    let folder = old.path.parent().unwrap_or(Path::new(""));
+    let aside = free_path(folder, &format!("{} ({})", old.name(), T::EditorBefore.s()), "mp4");
+    move_file(&old.path, &aside)?;
+    if let Err(e) = put(fresh) {
+        move_file(&aside, &old.path)?;
+        return Err(e);
+    }
+    // Si no se puede tirar, queda como un clip más: nunca se pierde.
+    if let Err(e) = trash(&aside) {
+        log::warn!("el clip de antes se queda junto al nuevo: {e}");
+    }
+    Ok(())
+}
+
+/// Vuelve a poner la versión completa de un recorte en la biblioteca.
+fn recover(app: &mut App, ctx: &Context, editor: &mut Editor, full: &Full) {
+    let old = editor.clip.clone();
+    let marks = app.shelf.library.origin(&old.id).map(Origin::seconds);
+    (editor.player, editor.mixer) = (None, None);
+    let recovery = app.recovery();
+    let folder = old.path.parent().unwrap_or(Path::new("")).to_owned();
+    let replaces = full.by == old.id;
+    let back = || -> io::Result<PathBuf> {
+        if !replaces {
+            // Esto es una copia aparte: no estorba.
+            let path = free_path(&folder, &full.name, "mp4");
+            return recovery.restore(full, &path).map(|()| path);
+        }
+        replace(&old, &full.file, |_| recovery.restore(full, &old.path))?;
+        Ok(old.path.clone())
+    };
+    match back() {
+        Ok(path) => {
+            if replaces {
+                if let Err(e) = app.shelf.library.succeed(&old.id, &full.id, None) {
+                    log::warn!("el clip recuperado pierde su título: {e}");
+                }
+                app.shelf.forget(&Picture::Frame(path.clone()));
+            }
+            if let Err(e) = show_clip(app, ctx, editor, &path) {
+                app.say(T::EditorRecoverFailed.s(), e.to_string());
+                return;
+            }
+            if let Some((from, to)) = marks {
+                editor.to = to.clamp(SHORTEST, editor.clip.seconds.max(SHORTEST));
+                editor.from = editor.snap(from);
+                editor.seek(editor.from);
+            }
+            let hint = if replaces { T::EditorRecoveredHint } else { T::EditorRecoveredCopy };
+            app.tell(T::EditorRecovered.s(), hint.s());
+        }
+        Err(e) => {
+            reopen(app, ctx, editor);
+            app.say(T::EditorRecoverFailed.s(), e.to_string());
+        }
+    }
+}
+
+/// Pasa a enseñar otro archivo sin salir del visor.
+fn show_clip(app: &mut App, ctx: &Context, editor: &mut Editor, path: &Path) -> io::Result<()> {
+    app.shelf.rescan();
+    let clip = app.shelf.read(path)?;
+    app.shelf.library.last.clone_from(&clip.id);
+    let full = editor.full;
+    *editor = app.edit(ctx, clip);
+    editor.full = full;
+    Ok(())
+}
+
+/// Vuelve a abrir el mismo clip, con todo como estaba.
+fn reopen(app: &App, ctx: &Context, editor: &mut Editor) {
+    let (head, from, to, stop) = (editor.head, editor.from, editor.to, editor.stop);
+    let (levels, full) = (editor.levels.clone(), editor.full);
+    let fresh = app.edit(ctx, editor.clip.clone());
+    *editor = Editor { from, to, stop, levels, full, ..fresh };
+    editor.seek(head);
 }
 
 /// El de antes y el de después, en el orden en que estaban en la lista.
@@ -375,6 +626,20 @@ fn keys(editor: &mut Editor, ctx: &Context, before: Option<usize>, after: Option
     Next::Stay
 }
 
+/// El volumen con el que se ven los clips, desde el teclado.
+fn volume_keys(app: &mut App, ctx: &Context) {
+    let library = &mut app.shelf.library;
+    let (steps, mute) = ctx.input(|i| {
+        let steps = i.num_presses(Key::ArrowUp) as f32 - i.num_presses(Key::ArrowDown) as f32;
+        (steps, i.key_pressed(Key::M))
+    });
+    library.hush ^= mute;
+    if steps != 0.0 {
+        library.hush = false;
+        library.volume = (library.volume + steps * 0.05).clamp(0.0, 1.0);
+    }
+}
+
 fn windowed(
     app: &mut App,
     ui: &mut Ui,
@@ -401,7 +666,7 @@ fn windowed(
         vec2(area.width(), widgets::HEIGHT),
     );
     let inks = [skin.line, skin.corona, skin.corona];
-    transport(ui, editor, bar, [skin.text, skin.dim], inks);
+    transport(app, ui, editor, bar, [skin.text, skin.dim], inks);
     if editor.clip.shot {
         return go;
     }
@@ -411,7 +676,7 @@ fn windowed(
     let builder = UiBuilder::new()
         .id_salt("mandos")
         .max_rect(Rect::from_min_max(pos2(area.left(), track.bottom() + 12.0), area.max));
-    controls(&mut ui.new_child(builder), editor);
+    controls(app, &mut ui.new_child(builder), editor);
     go
 }
 
@@ -472,7 +737,7 @@ fn full(
         vec2(foot.width() - 56.0, widgets::HEIGHT),
     );
     let unlit = Color32::from_white_alpha((70.0 * seen) as u8);
-    transport(ui, editor, bar, [white, gray], [unlit, white, white]);
+    transport(app, ui, editor, bar, [white, gray], [unlit, white, white]);
     go
 }
 
@@ -512,8 +777,12 @@ fn sides(
     next
 }
 
-/// Reproducir, moverse por el clip y ponerlo a pantalla completa. Nada de aquí recorta.
+/// Largo del deslizador del volumen.
+const KNOB: f32 = 76.0;
+
+/// Reproducir, moverse por el clip, el volumen y la pantalla completa.
 fn transport(
+    app: &mut App,
     ui: &mut Ui,
     editor: &mut Editor,
     bar: Rect,
@@ -527,12 +796,12 @@ fn transport(
         let button = ui.interact(place, Id::unique("mando").with(tip as u16), Sense::click());
         let near = ctx.animate_bool_with_time(button.id, button.hovered(), skin.quick);
         icons::paint(ui.painter(), place.shrink(8.0), icon, mix(quiet, main, near));
-        button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip.s()).clicked()
+        button.on_hover_cursor(CursorIcon::PointingHand).on_hover_text(tip.s())
     };
     let place = Rect::from_min_size(pos2(bar.right() - side.x, bar.top()), side);
     let (icon, tip) =
         if editor.full { (Icon::FullExit, T::ViewerFullExit) } else { (Icon::Full, T::ViewerFull) };
-    if tool(ui, place, icon, tip) {
+    if tool(ui, place, icon, tip).clicked() {
         editor.set_full(&ctx, !editor.full);
     }
     let lang = Lang::current();
@@ -552,8 +821,38 @@ fn transport(
     }
     if !editor.mute {
         let icon = if editor.playing() { Icon::Pause } else { Icon::Play };
-        if tool(ui, Rect::from_min_size(bar.min, side), icon, T::EditorPlayTip) {
+        if tool(ui, Rect::from_min_size(bar.min, side), icon, T::EditorPlayTip).clicked() {
             editor.play();
+        }
+    }
+    let mut place = place;
+    if editor.voices.is_some() && !editor.full {
+        place = place.translate(vec2(-side.x, 0.0));
+        let button = tool(ui, place, Icon::Mixer, T::VolumeClip);
+        if editor.levels.changed() {
+            ui.painter().circle_filled(place.right_top() + vec2(-8.0, 9.0), 2.5, skin.corona);
+        }
+        mixer(app, &button, editor);
+    }
+    if !editor.mute {
+        let library = &mut app.shelf.library;
+        let line = Rect::from_min_size(
+            pos2(place.left() - KNOB - 12.0, bar.top() + 8.0),
+            vec2(KNOB, bar.height() - 16.0),
+        );
+        let shown = if library.hush { 0.0 } else { library.volume };
+        if let Some(volume) = widgets::scrubber(ui, Id::unique("volumen"), line, shown, inks) {
+            (library.volume, library.hush) = (volume, false);
+        }
+        ui.interact(line, Id::unique("volumen-ayuda"), Sense::hover())
+            .on_hover_text(T::VolumeListen.s());
+        place = Rect::from_min_size(pos2(line.left() - side.x - 4.0, bar.top()), side);
+        let icon = if shown > 0.0 { Icon::Speaker } else { Icon::SpeakerOff };
+        if tool(ui, place, icon, T::VolumeMute).clicked() {
+            library.hush = shown > 0.0;
+            if !library.hush && library.volume == 0.0 {
+                library.volume = 1.0;
+            }
         }
     }
     let total = editor.clip.seconds.max(0.1);
@@ -580,6 +879,70 @@ fn transport(
     }
 }
 
+fn mixer_id() -> Id {
+    Id::unique("mezcla")
+}
+
+/// Cómo suena el clip, entero y por pistas.
+fn mixer(app: &mut App, anchor: &Response, editor: &mut Editor) {
+    let skin = Skin::get(&anchor.ctx);
+    let popup = Popup::menu(anchor)
+        .id(mixer_id())
+        .align(egui::RectAlign::TOP_END)
+        .width(400.0)
+        .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+        .frame(widgets::menu_frame(&skin).inner_margin(16));
+    popup.show(|ui| {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        text(ui, T::VolumeClip.s(), strong(16.0), skin.text);
+        text(ui, T::VolumeHint.s(), body(13.0), skin.dim);
+        ui.add_space(6.0);
+        let level = |ui: &mut Ui, name: &str, value: &mut f32| {
+            ui.horizontal(|ui| {
+                let size = vec2(118.0, widgets::HEIGHT);
+                ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+                    ui.set_min_width(size.x);
+                    widgets::clipped(ui, name, body(14.5), skin.text);
+                });
+                widgets::slider(ui, value, 0.0..=Levels::MAX, 0.05, widgets::percent);
+            });
+        };
+        level(ui, T::VolumeWhole.s(), &mut editor.levels.whole);
+        let voices = editor.voices.as_deref().unwrap_or_default();
+        if voices.is_empty() {
+            ui.add_space(4.0);
+            text(ui, T::VolumeOneTrack.s(), body(13.0), skin.dim);
+            if !app.profile().audio.separate
+                && button(ui, T::VolumeSplit.s(), Tone::Quiet).clicked()
+            {
+                let mut profile = app.profile().clone();
+                profile.audio.separate = true;
+                app.put_profile(&ui.ctx().clone(), profile);
+            }
+        } else {
+            let by_track = &mut app.shelf.library.by_track;
+            ui.horizontal(|ui| {
+                text(ui, T::VolumeTracks.s(), body(14.5), skin.dim);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::toggle(ui, by_track);
+                });
+            });
+            if *by_track {
+                for (i, name) in voices.iter().enumerate() {
+                    ui.push_id(i, |ui| level(ui, name, &mut editor.levels.tracks[i]));
+                }
+                text(ui, T::VolumeOff.s(), body(13.0), skin.faint);
+            }
+        }
+        if editor.levels.changed() {
+            ui.add_space(4.0);
+            if button(ui, T::VolumeReset.s(), Tone::Quiet).clicked() {
+                editor.levels = Levels::new(editor.levels.tracks.len());
+            }
+        }
+    });
+}
+
 /// `false` si hay que volver a la lista.
 fn header(app: &mut App, ui: &mut Ui, editor: &mut Editor) -> bool {
     let skin = Skin::of(ui);
@@ -593,13 +956,14 @@ fn header(app: &mut App, ui: &mut Ui, editor: &mut Editor) -> bool {
         let id = Id::unique("nombre-clip");
         let width = (ui.available_width() * 0.45).clamp(160.0, 480.0);
         let edit = widgets::field(ui, id, &mut editor.name, width, T::ClipTitle.s());
-        if edit.lost_focus() && editor.name.trim() != editor.clip.title {
+        let renamed = editor.name.trim() != editor.clip.title;
+        if edit.lost_focus() && renamed && !editor.saving() {
             rename(app, &ctx, editor);
         }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
-            if icon_button(ui, Icon::Trash, T::ClipTrash.s()).clicked() {
-                editor.player = None;
+            if icon_button(ui, Icon::Trash, T::ClipTrash.s()).clicked() && !editor.saving() {
+                (editor.player, editor.mixer) = (None, None);
                 keep = !clips::trash(app, &editor.clip);
             }
             if icon_button(ui, Icon::Outside, T::ClipReveal.s()).clicked() {
@@ -636,7 +1000,7 @@ fn header(app: &mut App, ui: &mut Ui, editor: &mut Editor) -> bool {
 
 fn rename(app: &mut App, ctx: &Context, editor: &mut Editor) {
     // Windows no deja renombrar un archivo abierto.
-    editor.player = None;
+    (editor.player, editor.mixer) = (None, None);
     match app.shelf.set_title(&editor.clip, &editor.name) {
         Ok(path) => {
             editor.clip.path = path;
@@ -644,9 +1008,7 @@ fn rename(app: &mut App, ctx: &Context, editor: &mut Editor) {
         }
         Err(e) => app.say(T::EditorRenameFailed.s(), e.to_string()),
     }
-    let (head, from, to, stop) = (editor.head, editor.from, editor.to, editor.stop);
-    *editor = Editor { from, to, stop, ..Editor::open(ctx, editor.clip.clone()) };
-    editor.seek(head);
+    reopen(app, ctx, editor);
 }
 
 /// La imagen, lo más grande que quepa. Devuelve dónde ha quedado.
@@ -784,10 +1146,11 @@ fn timeline(ui: &mut Ui, editor: &mut Editor, track: Rect) {
     painter.circle_filled(line[0], 3.5, skin.corona);
 }
 
-fn controls(ui: &mut Ui, editor: &mut Editor) {
+fn controls(app: &mut App, ui: &mut Ui, editor: &mut Editor) {
     let skin = Skin::of(ui);
     let ctx = ui.ctx().clone();
     let lang = Lang::current();
+    let mut wanted = None;
     ui.horizontal(|ui| {
         let clip = &editor.clip;
         let line = T::EditorFacts.with(&[
@@ -798,19 +1161,232 @@ fn controls(ui: &mut Ui, editor: &mut Editor) {
         ]);
         text(ui, &line, body(13.5), mix(skin.faint, skin.dim, 0.5));
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            let busy = editor.cutting.is_some();
-            ui.add_enabled_ui(editor.trimmed() && !busy, |ui| {
-                let words = if busy { T::EditorCutting } else { T::EditorCut };
-                if button(ui, words.s(), Tone::Main).clicked() {
-                    editor.cut(&ctx);
+            let busy = editor.saving.is_some();
+            let changed = editor.changed();
+            ui.add_enabled_ui(changed && !busy, |ui| {
+                let words = if busy { T::EditorCutting } else { T::EditorSave };
+                let recover = app.model.settings.recover;
+                let tip = if recover { T::EditorSaveTip } else { T::EditorSaveTipBin };
+                if button(ui, words.s(), Tone::Main).on_hover_text(tip.s()).clicked() {
+                    editor.save(&ctx, true);
+                }
+                let copy = button(ui, T::EditorCopy.s(), Tone::Plain);
+                if copy.on_hover_text(T::EditorCopyTip.s()).clicked() {
+                    editor.save(&ctx, false);
                 }
             });
             if editor.trimmed() {
                 let left = decimal(f64::from(editor.to - editor.from), 1, lang);
                 text(ui, &T::EditorKeeps.with(&[&left]), body(14.0), skin.dim);
-            } else {
+            } else if let Some(full) = editor.full_version.as_ref().filter(|_| !changed && !busy) {
+                let settings = &app.model.settings;
+                let days = full.days_left(settings.recover_for, chrono::Utc::now().timestamp());
+                let tip = match days.filter(|_| settings.recover) {
+                    None => T::EditorRecoverRestart.s().to_owned(),
+                    Some(1) => T::EditorRecoverDay.s().to_owned(),
+                    Some(days) => T::EditorRecoverDays.with(&[&days]),
+                };
+                let button = button(ui, T::EditorRecover.s(), Tone::Plain);
+                if button.on_hover_text(tip).clicked() {
+                    wanted = Some(full.clone());
+                }
+            } else if !changed {
                 text(ui, T::EditorHint.s(), body(13.5), skin.faint);
             }
         });
     });
+    if let Some(full) = wanted {
+        recover(app, &ctx, editor, &full);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eklypse_core::paths::Paths;
+    use eklypse_mp4::{Kind, Sample, Tags, Track, codec};
+
+    use super::*;
+    use crate::{Drawing, Link, Options};
+
+    const SOUND: Sound = Sound {
+        microphones: Vec::new,
+        programs: |_| Vec::new(),
+        ear: |_| Box::new(|| None),
+        voices: |_, _| None,
+        remix: |input, output, from, to, _| eklypse_mp4::trim(input, output, from, to),
+        listen: |_, _| None,
+    };
+
+    struct Bench {
+        root: PathBuf,
+        ctx: Context,
+        app: App,
+        path: PathBuf,
+    }
+
+    impl Bench {
+        /// Una biblioteca con un clip de 10 s.
+        fn new(name: &str) -> Self {
+            let root = std::env::temp_dir().join(format!("ek-visor-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            std::fs::create_dir_all(root.join("clips")).unwrap();
+            let path = root.join("clips/Jugada.mp4");
+            let video = Track {
+                kind: Kind::Video,
+                name: "Juego".into(),
+                timescale: 60_000,
+                size: (64, 64),
+                entry: codec::avc1(64, 64, &[0x67, 100, 0, 42, 1, 2], &[0x68, 3, 4]),
+                samples: (0..600)
+                    .map(|i| Sample { size: 30, duration: 1000, shift: 0, sync: i % 30 == 0 })
+                    .collect(),
+                start: 0,
+                delay: 0,
+                length: None,
+            };
+            let date = "2026-12-31T10:20:30".into();
+            let tags = Tags { tool: "Eklypse 0.4.0".into(), date, ..Tags::default() };
+            let mut file = File::create(&path).unwrap();
+            eklypse_mp4::write(&mut file, &[video], &tags, |out, _, i| {
+                io::Write::write_all(out, &[i as u8; 30])
+            })
+            .unwrap();
+            drop(file);
+
+            let ctx = Context::default();
+            let options = Options {
+                paths: Paths::under(&root.join("config")),
+                locale: "es-ES".into(),
+                sound: SOUND,
+                drawing: Drawing { scene: |_, _, _| unreachable!(), pad: || Box::new(|| None) },
+                demo: None,
+            };
+            let link = Link { inbox: channel().1, requests: channel().0 };
+            let app = App::new(&ctx, options, link);
+            Self { root, ctx, app, path }
+        }
+
+        fn open(&self, path: &Path) -> Editor {
+            self.app.edit(&self.ctx, self.app.shelf.read(path).unwrap())
+        }
+
+        fn save(&mut self, editor: &mut Editor, from: f32, to: f32, replace: bool) {
+            (editor.from, editor.to) = (from, to);
+            editor.save(&self.ctx, replace);
+            for _ in 0..500 {
+                finish(&mut self.app, &self.ctx, editor);
+                if !editor.saving() {
+                    return;
+                }
+                thread::sleep(std::time::Duration::from_millis(10));
+            }
+            panic!("no termina");
+        }
+
+        /// Los archivos de la biblioteca, sin los apartados.
+        fn files(&self) -> Vec<String> {
+            let mut names: Vec<_> = std::fs::read_dir(self.root.join("clips"))
+                .unwrap()
+                .map(|e| e.unwrap().file_name().into_string().unwrap())
+                .filter(|n| !n.starts_with('.'))
+                .collect();
+            names.sort();
+            names
+        }
+    }
+
+    impl Drop for Bench {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.root);
+        }
+    }
+
+    fn near(a: f32, b: f32) -> bool {
+        (a - b).abs() < 0.05
+    }
+
+    #[test]
+    fn guardar_deja_solo_el_recorte_y_el_completo_vuelve() {
+        let mut b = Bench::new("sitio");
+        let path = b.path.clone();
+        let whole = std::fs::read(&path).unwrap();
+        let mut editor = b.open(&path);
+        let id = editor.clip.id.clone();
+        assert!(editor.full_version.is_none(), "un clip sin recortar no ofrece nada");
+        b.app.shelf.library.set_favorite([&*id], true).unwrap();
+        b.app.shelf.library.put([&*id], "Top").unwrap();
+
+        b.save(&mut editor, 2.0, 8.0, true);
+        assert_eq!(b.files(), ["Jugada.mp4"]);
+        assert!(near(editor.clip.seconds, 6.0) && editor.clip.id != id);
+        assert!(b.app.shelf.is_favorite(&editor.clip));
+        assert_eq!(b.app.shelf.library.folder(&editor.clip.id), Some("Top"));
+        assert!(!editor.changed(), "ya no queda nada que guardar");
+
+        // Otro recorte encima: el completo sigue siendo el primero.
+        b.save(&mut editor, 1.0, 5.0, true);
+        assert_eq!(b.files(), ["Jugada.mp4"]);
+        assert!(near(editor.clip.seconds, 4.0));
+        // Cerrar y volver a abrir no lo pierde.
+        let mut editor = b.open(&path);
+        let full = editor.full_version.clone().unwrap();
+        assert_eq!(full.id, id);
+
+        recover(&mut b.app, &b.ctx, &mut editor, &full);
+        assert_eq!(b.files(), ["Jugada.mp4"]);
+        assert_eq!(std::fs::read(&path).unwrap(), whole, "vuelve tal cual");
+        assert!(editor.clip.id == id && editor.full_version.is_none());
+        assert!(near(editor.from, 3.0) && near(editor.to, 7.0), "{} {}", editor.from, editor.to);
+        assert!(b.app.shelf.is_favorite(&editor.clip));
+    }
+
+    #[test]
+    fn la_copia_no_toca_el_original() {
+        let mut b = Bench::new("copia");
+        let path = b.path.clone();
+        let whole = std::fs::read(&path).unwrap();
+        let mut copy = b.open(&path);
+        b.save(&mut copy, 2.0, 6.0, false);
+        assert_eq!(b.files(), ["Jugada (recorte).mp4", "Jugada.mp4"]);
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        assert!(copy.full_version.is_none(), "el completo está en la biblioteca");
+
+        // Se recorta también el original: desde la copia se puede recuperar, y el recorte
+        // de su sitio se queda.
+        let mut editor = b.open(&path);
+        b.save(&mut editor, 0.0, 5.0, true);
+        let copy_path = copy.clip.path.clone();
+        let mut copy = b.open(&copy_path);
+        let full = copy.full_version.clone().unwrap();
+        recover(&mut b.app, &b.ctx, &mut copy, &full);
+        assert_eq!(b.files(), ["Jugada (2).mp4", "Jugada (recorte).mp4", "Jugada.mp4"]);
+        assert_eq!(std::fs::read(b.root.join("clips/Jugada (2).mp4")).unwrap(), whole);
+        assert!(b.open(&path).full_version.is_none());
+    }
+
+    #[test]
+    fn sin_recuperacion_no_queda_nada_apartado() {
+        let mut b = Bench::new("apagado");
+        b.app.model.settings.recover = false;
+        let path = b.path.clone();
+        let mut editor = b.open(&path);
+        b.save(&mut editor, 2.0, 8.0, true);
+        assert!(near(editor.clip.seconds, 6.0) && editor.full_version.is_none());
+        assert_eq!(b.files(), ["Jugada.mp4"]);
+        assert!(!b.root.join("clips").join(eklypse_core::recovery::FOLDER).exists());
+    }
+
+    #[test]
+    fn si_falla_todo_sigue_como_estaba() {
+        let mut b = Bench::new("fallo");
+        let path = b.path.clone();
+        let whole = std::fs::read(&path).unwrap();
+        let mut editor = b.open(&path);
+        // Un archivo donde tendría que ir la carpeta de los apartados.
+        std::fs::write(b.root.join("clips").join(eklypse_core::recovery::FOLDER), "").unwrap();
+        b.save(&mut editor, 2.0, 8.0, true);
+        assert_eq!(b.files(), ["Jugada.mp4"]);
+        assert_eq!(std::fs::read(&path).unwrap(), whole);
+        assert!(editor.from == 2.0 && editor.to == 8.0, "las marcas siguen puestas");
+    }
 }

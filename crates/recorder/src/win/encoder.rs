@@ -291,12 +291,16 @@ impl Encoder {
             }
             self.made += u32::from(empty);
             let sample = self.pool.AllocateSample().ok()?;
-            let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0).ok()?.cast().ok()?;
-            let mut raw = std::ptr::null_mut();
-            buffer.GetResource(&ID3D11Texture2D::IID, &mut raw).ok()?;
-            let texture = ID3D11Texture2D::from_raw(raw);
-            Some((sample, texture, buffer.GetSubresourceIndex().ok()?))
+            let (texture, slice) = texture_of(&sample).ok()?;
+            Some((sample, texture, slice))
         }
+    }
+
+    /// La última imagen entregada. Mientras se tenga, nadie escribe encima.
+    pub fn last(&self) -> Option<Still> {
+        let sample = self.last.clone()?;
+        let (texture, slice) = texture_of(&sample).ok()?;
+        Some(Still { texture, slice, _sample: sample })
     }
 
     /// Entrega una imagen nueva.
@@ -423,6 +427,24 @@ impl Encoder {
             buffer.Unlock()?;
             result
         }
+    }
+}
+
+/// Una imagen ya convertida.
+pub struct Still {
+    pub texture: ID3D11Texture2D,
+    pub slice: u32,
+    _sample: IMFSample,
+}
+
+/// La textura que lleva dentro una muestra del repartidor, y en qué parte de ella está.
+fn texture_of(sample: &IMFSample) -> windows::core::Result<(ID3D11Texture2D, u32)> {
+    // SAFETY: las muestras del repartidor siempre envuelven una textura.
+    unsafe {
+        let buffer: IMFDXGIBuffer = sample.GetBufferByIndex(0)?.cast()?;
+        let mut raw = std::ptr::null_mut();
+        buffer.GetResource(&ID3D11Texture2D::IID, &mut raw)?;
+        Ok((ID3D11Texture2D::from_raw(raw), buffer.GetSubresourceIndex()?))
     }
 }
 
