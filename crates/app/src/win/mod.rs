@@ -1,5 +1,6 @@
 //! La capa de Windows del proceso central.
 
+pub mod install;
 mod overlay;
 mod shell;
 mod sound;
@@ -8,7 +9,9 @@ mod tray;
 use std::path::Path;
 
 use eklypse_core::game::fnv1a;
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, LPARAM, WPARAM,
+};
 use windows::Win32::Globalization::GetUserDefaultLocaleName;
 use windows::Win32::System::Console::{ATTACH_PARENT_PROCESS, AttachConsole};
 use windows::Win32::System::Threading::CreateMutexW;
@@ -26,7 +29,16 @@ fn instance(config: &Path) -> String {
 }
 
 /// Guarda mientras viva la señal de que ya hay un Eklypse en marcha.
-pub struct Single(#[allow(dead_code)] HANDLE);
+pub struct Single(HANDLE);
+
+impl Drop for Single {
+    fn drop(&mut self) {
+        // SAFETY: handle propio, cerrado una sola vez.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
 
 /// `None` si ya hay otro; en ese caso se le pide que abra su ventana.
 pub fn claim(config: &Path, open: bool) -> Option<Single> {
@@ -42,6 +54,7 @@ pub fn claim(config: &Path, open: bool) -> Option<Single> {
             let _ = AllowSetForegroundWindow(ASFW_ANY);
             let _ = PostMessageW(Some(window), shell::OPEN, WPARAM(0), LPARAM(0));
         }
+        let _ = CloseHandle(mutex);
         None
     }
 }

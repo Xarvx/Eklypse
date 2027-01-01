@@ -48,12 +48,19 @@ jobs:
           New-Item -ItemType Directory Eklypse | Out-Null
           Copy-Item target/dist/eklypse.exe, LICENSE, CREDITS.md, LICENSES-THIRD-PARTY.txt Eklypse
           Compress-Archive Eklypse "Eklypse-$env:GITHUB_REF_NAME-windows-x64.zip"
+          # El instalador es el mismo programa: lo sabe por su nombre. También es lo que
+          # descarga Eklypse para actualizarse.
+          Copy-Item target/dist/eklypse.exe "Eklypse-$env:GITHUB_REF_NAME-Setup.exe"
       - name: Crear la publicación
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          $zip = "Eklypse-$env:GITHUB_REF_NAME-windows-x64.zip"
-          $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
-          Set-Content "$zip.sha256" "$hash  $zip"
-          gh release create $env:GITHUB_REF_NAME $zip "$zip.sha256" --draft --generate-notes
+          $files = "Eklypse-$env:GITHUB_REF_NAME-Setup.exe",
+                   "Eklypse-$env:GITHUB_REF_NAME-windows-x64.zip"
+          foreach ($file in $files) {
+            $hash = (Get-FileHash $file -Algorithm SHA256).Hash.ToLower()
+            Set-Content "$file.sha256" "$hash  $file"
+          }
+          $sums = $files | ForEach-Object { "$_.sha256" }
+          gh release create $env:GITHUB_REF_NAME $files $sums --draft --generate-notes

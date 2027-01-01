@@ -144,8 +144,13 @@ impl Atmosphere {
         Self { from: theme, to: theme, since: 0.0, lasts: 0.0, motion, system }
     }
 
-    pub fn derive(look: &Look, game: Option<CoverColors>, system: Option<Rgb>) -> Theme {
-        Theme::derive(&look.colors(game, system), look.base, look.tint)
+    pub fn derive(
+        look: &Look,
+        game: Option<CoverColors>,
+        last: Option<CoverColors>,
+        system: Option<Rgb>,
+    ) -> Theme {
+        Theme::derive(&look.colors(game, last, system), look.base, look.tint)
     }
 
     /// Pone rumbo a un tema. `at_once` se lo salta, para los ajustes en vivo.

@@ -15,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::color::Rgb;
 use crate::game::Game;
 use crate::i18n::{Lang, T};
+use crate::palette::CoverColors;
 use crate::profile::{Audio, Capture, Codec, Controls, Profile};
 use crate::settings::Settings;
 
@@ -22,6 +23,12 @@ use crate::settings::Settings;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Request {
     SaveClip,
+    /// Hacer una captura de pantalla.
+    TakeShot,
+    /// Se ha visto una carátula con estos colores.
+    Seen(CoverColors),
+    /// Cambiarse por la versión que se acaba de descargar y volver a abrir.
+    Update,
     /// Pausar o reanudar la captura.
     SetPaused(bool),
     /// Empezar o terminar una grabación larga.
@@ -134,6 +141,10 @@ pub enum Problem {
     NoControls,
     /// No se puede codificar un segundo vídeo a la vez.
     NoTwin,
+    /// No hay un juego delante del que hacer una captura de pantalla.
+    NoShot,
+    /// La versión nueva no ha podido ocupar su sitio.
+    NoUpdate,
     NotSupported,
     Unexpected,
 }
@@ -151,6 +162,8 @@ impl Problem {
             Self::MicDenied => (T::ProblemMic, T::ProblemMicHint),
             Self::NoControls => (T::ProblemControls, T::ProblemControlsHint),
             Self::NoTwin => (T::ProblemTwin, T::ProblemTwinHint),
+            Self::NoShot => (T::ProblemShot, T::ProblemShotHint),
+            Self::NoUpdate => (T::ProblemUpdate, T::ProblemUpdateHint),
             Self::NotSupported => (T::ProblemSupport, T::ProblemSupportHint),
             Self::Unexpected => (T::ProblemUnexpected, T::ProblemUnexpectedHint),
         };
@@ -174,6 +187,9 @@ pub struct SavedClip {
     pub bytes: u64,
     /// Es una grabación larga, no un clip del búfer.
     pub recording: bool,
+    /// Es una captura de pantalla.
+    #[serde(default)]
+    pub shot: bool,
     /// El mismo clip con los controles dibujados, si se guardan los dos.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub copy: Option<PathBuf>,
@@ -221,6 +237,24 @@ impl Job {
     pub fn is_desktop(&self) -> bool {
         self.window == 0 && self.pid == 0
     }
+}
+
+/// Encargo de una captura de pantalla, para un proceso que nace y muere con ella.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shot {
+    /// Ventana del juego. Cero es la pantalla entera.
+    pub window: u64,
+    pub game_id: String,
+    pub game: String,
+    pub profile: String,
+    pub folder: PathBuf,
+    pub template: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub enum ShotReply {
+    Saved(Box<SavedClip>),
+    Failed(Problem),
 }
 
 /// Del grabador al proceso central.

@@ -3,19 +3,43 @@
 //! Se usa el reproductor que ya trae Windows, con la gráfica descodificando. El
 //! fotograma se pide al tamaño exacto en que se va a ver.
 
+use std::fs;
+use std::path::Path;
+
+use egui::ColorImage;
+use image::DynamicImage;
+use image::codecs::jpeg::JpegEncoder;
+
 #[cfg(windows)]
 pub use win::{Frames, Player};
 
+const THUMB: (u32, u32) = (480, 270);
+
+/// Reduce una imagen a miniatura y la deja guardada en `save`.
+pub fn shrink(image: DynamicImage, save: &Path) -> ColorImage {
+    let (w, h) = (image.width().max(1), image.height().max(1));
+    let scale = (THUMB.0 as f32 / w as f32).min(THUMB.1 as f32 / h as f32).min(1.0);
+    let (tw, th) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
+    let small = image.thumbnail_exact(tw.max(1), th.max(1));
+    let mut jpeg = Vec::new();
+    if JpegEncoder::new_with_quality(&mut jpeg, 84).encode_image(&small.to_rgb8()).is_ok() {
+        if let Some(dir) = save.parent() {
+            let _ = fs::create_dir_all(dir);
+        }
+        let _ = fs::write(save, jpeg);
+    }
+    let size = [small.width() as usize, small.height() as usize];
+    ColorImage::from_rgba_unmultiplied(size, &small.to_rgba8())
+}
+
 #[cfg(windows)]
 mod win {
-    use std::fs;
     use std::path::Path;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use egui::{Color32, ColorImage, Context};
     use image::RgbaImage;
-    use image::codecs::jpeg::JpegEncoder;
     use windows::Win32::Foundation::{HMODULE, RECT, S_OK};
     use windows::Win32::Graphics::Direct3D::D3D_DRIVER_TYPE_HARDWARE;
     use windows::Win32::Graphics::Direct3D11::*;
@@ -28,7 +52,6 @@ mod win {
     use windows::core::{BSTR, GUID, HSTRING, Interface, Result};
     use windows_core::implement;
 
-    const THUMB: (u32, u32) = (480, 270);
     const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
 
     /// Saca fotogramas sueltos. Arranca Media Foundation la primera vez que hace
@@ -56,20 +79,7 @@ mod win {
                     return None;
                 }
             };
-            let (w, h) = image.dimensions();
-            let scale = (THUMB.0 as f32 / w as f32).min(THUMB.1 as f32 / h as f32).min(1.0);
-            let (tw, th) = ((w as f32 * scale) as u32, (h as f32 * scale) as u32);
-            let small = image::imageops::thumbnail(&image, tw.max(1), th.max(1));
-            let mut jpeg = Vec::new();
-            let rgb = image::DynamicImage::ImageRgba8(small.clone()).into_rgb8();
-            if JpegEncoder::new_with_quality(&mut jpeg, 84).encode_image(&rgb).is_ok() {
-                if let Some(dir) = save.parent() {
-                    let _ = fs::create_dir_all(dir);
-                }
-                let _ = fs::write(save, jpeg);
-            }
-            let size = [small.width() as usize, small.height() as usize];
-            Some(ColorImage::from_rgba_unmultiplied(size, &small))
+            Some(super::shrink(image::DynamicImage::ImageRgba8(image), save))
         }
     }
 
@@ -234,6 +244,12 @@ mod win {
             }
         }
 
+        /// Va de camino a otro momento.
+        pub fn seeking(&self) -> bool {
+            // SAFETY: consulta sin parámetros.
+            unsafe { self.engine.IsSeeking().as_bool() }
+        }
+
         pub fn playing(&self) -> bool {
             // SAFETY: consultas sin parámetros.
             unsafe { !self.engine.IsPaused().as_bool() && !self.engine.IsEnded().as_bool() }
@@ -373,6 +389,10 @@ mod other {
         }
 
         pub fn seek(&self, _: f32) {
+            match *self {}
+        }
+
+        pub fn seeking(&self) -> bool {
             match *self {}
         }
 

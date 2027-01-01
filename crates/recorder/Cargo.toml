@@ -14,6 +14,7 @@ chrono.workspace = true
 eklypse-core.workspace = true
 eklypse-mp4.workspace = true
 log.workspace = true
+png.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows-core.workspace = true

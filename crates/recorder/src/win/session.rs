@@ -164,10 +164,10 @@ enum Source {
 
 /// Qué trozo de qué monitor hay que grabar.
 #[derive(Clone, Copy, PartialEq)]
-struct Region {
-    monitor: HMONITOR,
+pub struct Region {
+    pub monitor: HMONITOR,
     /// En coordenadas del escritorio.
-    rect: RECT,
+    pub rect: RECT,
 }
 
 impl Region {
@@ -178,7 +178,7 @@ impl Region {
 
 /// `None` si la ventana está minimizada o ya no existe. Con el identificador a
 /// cero se graba el monitor principal entero.
-fn region(window: HWND) -> Option<Region> {
+pub fn region(window: HWND) -> Option<Region> {
     // SAFETY: consultas que admiten ventanas ya cerradas.
     unsafe {
         if window.is_invalid() {

@@ -4,9 +4,17 @@
 use std::ffi::c_void;
 
 use windows::Win32::Networking::WinHttp::*;
+use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::core::{PCWSTR, w};
 
 use super::wide;
+
+/// Huella de unos datos, calculada por Windows.
+pub fn sha256(data: &[u8]) -> Option<[u8; 32]> {
+    let mut out = [0; 32];
+    // SAFETY: los dos búferes viven durante la llamada, y el de salida mide lo que pide.
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut out) }.is_ok().then_some(out)
+}
 
 struct Handle(*mut c_void);
 
@@ -27,6 +35,16 @@ impl Drop for Handle {
 
 /// Contenido de `https://host/path`, si responde 200 y no pasa de `limit`.
 pub fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
+    download(host, path, limit, &mut |_| {})
+}
+
+/// Como [`get`], contando cuántos bytes van llegando.
+pub fn download(
+    host: &str,
+    path: &str,
+    limit: usize,
+    progress: &mut dyn FnMut(usize),
+) -> Option<Vec<u8>> {
     let (host, path) = (wide(host), wide(path));
     // SAFETY: las cadenas terminan en cero y viven toda la función; cada handle
     // se cierra después de los que dependen de él.
@@ -78,6 +96,7 @@ pub fn get(host: &str, path: &str, limit: usize) -> Option<Vec<u8>> {
             if out.len() > limit {
                 return None;
             }
+            progress(out.len());
         }
     }
 }

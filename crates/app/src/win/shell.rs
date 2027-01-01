@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use eklypse_core::hotkey::Hotkey;
 use eklypse_core::profile::Hotkeys;
-use eklypse_core::protocol::{Order, Report, Request};
+use eklypse_core::protocol::{Order, Report, Request, Shot, ShotReply};
 use windows::Win32::Foundation::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::*;
@@ -24,7 +24,7 @@ use windows_registry::CURRENT_USER;
 
 use super::sound::Player;
 use super::tray::{Pick, Tray, View, menu};
-use super::{instance, locale, overlay};
+use super::{install, instance, locale, overlay};
 use crate::brain::{Action, Brain, Effect, Input, LibraryReply, LibraryTask, Tone};
 use crate::worker::Worker;
 
@@ -42,7 +42,8 @@ const NIN_SELECT: u32 = WM_USER;
 const LOOK: usize = 1;
 const GUARD: usize = 2;
 
-const ACTIONS: [Action; 4] = [Action::Save, Action::Pause, Action::Record, Action::Open];
+const ACTIONS: [Action; 5] =
+    [Action::Save, Action::Pause, Action::Record, Action::Open, Action::Shot];
 
 /// Correo de los hilos que escuchan a los procesos hijos. El número distingue a
 /// un grabador del siguiente.
@@ -50,6 +51,7 @@ enum Mail {
     Recorder(u32, Option<Report>),
     Window(Option<Request>),
     Library(Option<LibraryReply>),
+    Shot(Option<ShotReply>),
 }
 
 struct Shell {
@@ -67,6 +69,8 @@ struct Shell {
     /// Vigilancia del proceso del juego: pid, espera registrada y handle.
     watch: Option<(u32, HANDLE, HANDLE)>,
     explorer_restarted: u32,
+    /// Ya hay una versión nueva en su sitio: al acabar hay que abrirla.
+    restart: bool,
 }
 
 thread_local! {
@@ -78,7 +82,8 @@ fn with<T>(f: impl FnOnce(&mut Shell) -> T) -> Option<T> {
     SHELL.with(|s| s.try_borrow_mut().ok()?.as_mut().map(f))
 }
 
-pub fn run(brain: impl FnOnce(String) -> Brain, open: bool) -> anyhow::Result<()> {
+/// Devuelve si hay que volver a abrir Eklypse, ya en otra versión.
+pub fn run(brain: impl FnOnce(String) -> Brain, open: bool) -> anyhow::Result<bool> {
     // SAFETY: preparación estándar de una ventana y su bucle de mensajes, todo
     // en este hilo.
     unsafe {
@@ -125,6 +130,7 @@ pub fn run(brain: impl FnOnce(String) -> Brain, open: bool) -> anyhow::Result<()
             tasks: VecDeque::new(),
             watch: None,
             explorer_restarted: RegisterWindowMessageW(w!("TaskbarCreated")),
+            restart: false,
         };
         SHELL.with(|s| *s.borrow_mut() = Some(shell));
         HOOKED.set(window.0 as isize);
@@ -147,11 +153,14 @@ pub fn run(brain: impl FnOnce(String) -> Brain, open: bool) -> anyhow::Result<()
         overlay::hide();
         // Fuera del `RefCell` antes de soltarlo: cerrar ventanas envía mensajes.
         let shell = SHELL.with(|s| s.borrow_mut().take());
+        let restart = shell.as_ref().is_some_and(|s| s.restart);
         if let Some(shell) = shell {
             shell.finish();
         }
+        // Sin esto, la copia que se abra a continuación creería que sigue en marcha.
+        let _ = DestroyWindow(window);
+        Ok(restart)
     }
-    Ok(())
 }
 
 /// Pide a Windows que trate este proceso como trabajo de fondo: núcleos
@@ -325,6 +334,8 @@ impl Shell {
                     self.ui = None;
                     self.feed(Input::Window(false));
                 }
+                Mail::Shot(Some(reply)) => self.feed(Input::Shot(reply)),
+                Mail::Shot(None) => {}
                 Mail::Library(Some(reply)) => self.feed(Input::Library(reply)),
                 Mail::Library(None) => {
                     self.library = None;
@@ -380,6 +391,23 @@ impl Shell {
                     self.tasks.push_back(*task);
                     self.next_task();
                 }
+                Effect::Shot(shot) => self.shoot(&shot),
+                Effect::Update => match install::update(&self.brain.paths) {
+                    Ok(()) => {
+                        self.restart = true;
+                        // SAFETY: termina el bucle de mensajes de este hilo.
+                        unsafe { PostQuitMessage(0) };
+                    }
+                    Err(e) => {
+                        log::error!("no se pudo cambiar de versión: {e}");
+                        self.brain.handle(Input::UpdateFailed);
+                    }
+                },
+                Effect::Upgraded => {
+                    if let Err(e) = install::upgraded() {
+                        log::warn!("Windows no sabe que hay otra versión: {e}");
+                    }
+                }
                 Effect::WatchProcess(pid) => self.watch(pid),
                 Effect::LookAgain(wait) => {
                     // SAFETY: temporizador de un solo uso de esta ventana.
@@ -424,6 +452,14 @@ impl Shell {
         }
         if let Some((_, recorder)) = &mut self.recorder {
             recorder.send(order);
+        }
+    }
+
+    /// En un proceso aparte: el residente no carga con la gráfica ni con imágenes.
+    fn shoot(&mut self, shot: &Shot) {
+        match Worker::start("--shot", self.mailbox(Mail::Shot)) {
+            Ok(mut worker) => worker.send(shot),
+            Err(e) => log::error!("no se pudo hacer la captura de pantalla: {e}"),
         }
     }
 

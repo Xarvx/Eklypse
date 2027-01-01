@@ -15,14 +15,14 @@ mod win;
 
 #[cfg(windows)]
 pub use win::{
-    Device, Ear, Pads, Program, Sound, controls, encoders, microphones, programs, run, text,
+    Device, Ear, Pads, Program, Sound, controls, encoders, microphones, programs, run, shoot, text,
 };
 
 #[cfg(not(windows))]
 mod other {
     use std::sync::mpsc::Receiver;
 
-    use eklypse_core::protocol::{Order, Problem, Report};
+    use eklypse_core::protocol::{Order, Problem, Report, Shot, ShotReply};
 
     /// Aún no hay captura fuera de Windows: responde con claridad y termina.
     pub fn run(orders: Receiver<Order>, report: impl Fn(Report) + Send + Sync + 'static) {
@@ -34,10 +34,14 @@ mod other {
             }
         }
     }
+
+    pub fn shoot(_: &Shot) -> ShotReply {
+        ShotReply::Failed(Problem::NotSupported)
+    }
 }
 
 #[cfg(not(windows))]
-pub use other::run;
+pub use other::{run, shoot};
 
 /// Unidad de tiempo interna: 100 ns, la que usan Windows y Media Foundation.
 pub(crate) const SECOND: i64 = 10_000_000;

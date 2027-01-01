@@ -6,6 +6,20 @@ use chrono::{DateTime, Local};
 
 use crate::i18n::{Lang, T};
 
+/// Lo que va escrito dentro de una captura de pantalla para reconocerla después.
+pub mod shot {
+    pub const TOOL: &str = "Software";
+    /// Con lo que empieza el nombre de quien la hizo.
+    pub const MAKER: &str = "Eklypse";
+    /// Con la forma de [`super::DATE`].
+    pub const DATE: &str = "Creation Time";
+    pub const GAME: &str = "Eklypse Game";
+    pub const GAME_ID: &str = "Eklypse Game Id";
+}
+
+/// Cómo se escribe la fecha dentro de los archivos.
+pub const DATE: &str = "%Y-%m-%dT%H:%M:%S";
+
 /// Aplica la plantilla y devuelve un nombre válido en cualquier sistema.
 pub fn file_stem(template: &str, game: &str, profile: &str, when: DateTime<Local>) -> String {
     let name = template
@@ -43,6 +57,32 @@ pub fn sanitize(name: &str) -> String {
             && (base.starts_with("COM") || base.starts_with("LPT"))
             && base.as_bytes()[3].is_ascii_digit());
     if reserved { format!("_{out}") } else { out }
+}
+
+/// Título puesto a mano que lleva el nombre de un archivo, si es que lleva uno: los que
+/// pone Eklypse tienen la fecha o son solo el juego.
+pub fn given_name<'a>(name: &'a str, game: &str, when: DateTime<Local>) -> Option<&'a str> {
+    let (date, time) = (when.format("%Y-%m-%d").to_string(), when.format("%H-%M-%S").to_string());
+    let game = sanitize(game);
+    let rest = name.strip_prefix(game.as_str()).unwrap_or(name).trim();
+    let numbered = rest.strip_prefix('(').and_then(|r| r.strip_suffix(')'));
+    let own = rest.is_empty() || numbered.is_some_and(|n| n.parse::<u32>().is_ok());
+    (!own && !name.contains(&date) && !name.contains(&time)).then_some(name)
+}
+
+/// Deja un texto listo para compararlo sin que importen mayúsculas ni tildes.
+pub fn fold(text: &str) -> String {
+    let plain = |c: char| match c {
+        'á' | 'à' | 'â' | 'ä' | 'ã' | 'å' => 'a',
+        'é' | 'è' | 'ê' | 'ë' => 'e',
+        'í' | 'ì' | 'î' | 'ï' => 'i',
+        'ó' | 'ò' | 'ô' | 'ö' | 'õ' | 'ø' => 'o',
+        'ú' | 'ù' | 'û' | 'ü' => 'u',
+        'ñ' => 'n',
+        'ç' => 'c',
+        other => other,
+    };
+    text.chars().flat_map(char::to_lowercase).map(plain).collect()
 }
 
 /// Carpeta donde va un clip.
@@ -142,6 +182,23 @@ mod tests {
             "Speedrun - Celeste"
         );
         assert_eq!(file_stem("{game}/../../x", "a", "b", when), "a .. .. x");
+    }
+
+    #[test]
+    fn los_nombres_puestos_a_mano_se_reconocen() {
+        let when = Local.with_ymd_and_hms(2026, 3, 9, 17, 4, 5).unwrap();
+        let given = |name| given_name(name, "Half-Life: Alyx", when);
+        for auto in ["Half-Life Alyx 2026-03-09 17-04-05", "Half-Life Alyx (2)", "17-04-05"] {
+            assert_eq!(given(auto), None, "{auto}");
+        }
+        assert_eq!(given("El susto"), Some("El susto"));
+        assert_eq!(given("Half-Life Alyx el susto"), Some("Half-Life Alyx el susto"));
+    }
+
+    #[test]
+    fn buscar_no_mira_tildes_ni_mayusculas() {
+        assert_eq!(fold("Jardín de ÓXIDO"), "jardin de oxido");
+        assert_eq!(fold("Pokémon™ Ñ"), "pokemon™ n");
     }
 
     #[test]

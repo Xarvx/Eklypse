@@ -7,20 +7,23 @@
 
 Eklypse reconoce el juego que abres y va guardando en memoria los últimos segundos. Cuando pasa algo bueno, pulsas **Alt+F8** y ya tienes el clip. Está escrito en Rust para Windows 10 y 11.
 
-> Es una primera versión. Funciona de principio a fin, pero se ha probado en un solo equipo.
 
 ## Qué hace
 
 - **Detecta los juegos solo.** Lee lo instalado con Steam, Epic, GOG, Xbox y otras tiendas, y reconoce los demás por su motor. También puedes añadirlos a mano.
 - **Se viste con cada juego.** Saca los colores de la carátula y tiñe la ventana con ellos. Si prefieres los tuyos, hay ocho parejas de colores fijos y puedes elegir cualquier otro.
 - **Clips y grabaciones largas.** De 5 segundos a 10 minutos hacia atrás, o grabación sin límite con **Alt+F7**.
+- **Capturas de pantalla.** Con **Alt+F6**, sobre el juego. Si quieres el atajo siempre a mano, se activa también fuera de los juegos.
+- **Clips fáciles de encontrar.** Ponles título, repártelos en carpetas y busca por juego, fecha, duración o tipo. Una tecla te devuelve al último que viste.
+- **Un visor cómodo.** Pasa de un clip a otro sin volver al listado, a pantalla completa si quieres, y con un deslizador que no toca el recorte.
 - **Tus controles en el vídeo.** El teclado, el ratón o el mando, dibujados en una esquina y encendiéndose según los usas. Si quieres, cada vez se guarda también el mismo clip sin ellos.
-- **Tú eliges qué se oye.** El juego, tu voz y cada programa, como el de las llamadas o el de la música, con su interruptor y su volumen. Lo encendido se oye y lo apagado no, aunque esté sonando. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
+- **Tú eliges qué se oye.** De fábrica se oye todo lo que suene, también las llamadas. El juego, tu voz y cada programa, como el de las llamadas o el de la música, con su interruptor y su volumen. Lo encendido se oye y lo apagado no, aunque esté sonando. Se cambia a mitad de partida, y cada cosa puede ir también en su propia pista para editarla después.
 - **El juego o todo el escritorio.** Para grabar otra cosa, cambia a la pantalla entera. Al cerrar Eklypse vuelve a los juegos, salvo que le pidas que se quede así.
 - **Recorta sin perder calidad.** El editor corta el vídeo sin volver a codificarlo.
 - **Perfiles locales.** Cada uno guarda su calidad, atajos, aspecto y carpeta, y tiene un emblema que dibujas tú. Un juego puede activar el suyo al abrirse.
 - **Animaciones a tu gusto.** Se apagan por familias, se aceleran o siguen lo que diga Windows.
-- **Nada sale de tu equipo.** Sin cuentas ni telemetría. La única conexión posible es pedir a Steam las carátulas que falten, y se puede apagar.
+- **Nada sale de tu equipo.** Sin cuentas ni telemetría. Solo hay dos conexiones posibles: pedir a Steam las carátulas que falten y mirar en GitHub si hay otra versión. Las dos se pueden apagar.
+- **Se actualiza sola, si tú quieres.** Avisa, enseña cuánto lleva descargado y conserva tus clips, perfiles y ajustes.
 
 | | |
 | --- | --- |
@@ -42,7 +45,7 @@ Medido en un portátil de 2017 con cuatro núcleos y Windows 10, capturando un j
 | Con el juego en segundo plano | igual | 0,0 % |
 | Ventana abierta y quieta | 51 MB más | menos de 0,1 % |
 
-Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. Dibujar los controles apenas las cambia. Guardar cada clip con y sin ellos sí: son dos vídeos a la vez, así que esos 55 MB pasan a 110 y el procesador trabaja alrededor de la mitad más. El ejecutable pesa 8 MB y no necesita instalar nada más.
+Son cifras de un solo equipo. De los 177 MB, 55 son los 30 segundos de vídeo en calidad media, y casi todo lo demás lo pide el controlador de la gráfica. Dibujar los controles apenas las cambia. Guardar cada clip con y sin ellos sí: son dos vídeos a la vez, así que esos 55 MB pasan a 110 y el procesador trabaja alrededor de la mitad más. El ejecutable pesa 10 MB y no necesita instalar nada más.
 
 ## Cómo lo consigue
 
@@ -56,9 +59,15 @@ Los detalles están en [docs/ARQUITECTURA.md](docs/ARQUITECTURA.md).
 
 ## Instalar
 
-Descarga el zip de [Releases](https://github.com/Xarvx/Eklypse/releases), descomprímelo donde quieras y abre `eklypse.exe`. Se queda junto al reloj.
+Descarga el instalador, `Eklypse-…-Setup.exe`, de [Releases](https://github.com/Xarvx/Eklypse/releases) y ábrelo. No pide permisos de administrador. Crea accesos directos en el escritorio y en el menú Inicio, y se quita desde las aplicaciones de Windows sin tocar tus clips.
 
-Todavía no va firmado, así que Windows puede avisar la primera vez. Junto al zip está su huella SHA-256, para comprobar que es el original, y si lo prefieres puedes compilarlo tú.
+Si no quieres instalar nada, en el mismo sitio hay un zip: descomprímelo donde quieras y abre `eklypse.exe`.
+
+Todavía no va firmado, así que Windows puede avisar la primera vez. Junto a cada archivo está su huella SHA-256, para comprobar que es el original, y si lo prefieres puedes compilarlo tú.
+
+### Si vienes de la 0.2.0
+
+Cierra Eklypse y abre el instalador. Encuentra tus perfiles, ajustes y clips, y antes de cambiar nada guarda una copia en `%APPDATA%\Eklypse\backups`. Si guardabas los clips en una carpeta que ya no está en tu perfil, añádela en Ajustes, en Guardado.
 
 ### Compilar
 

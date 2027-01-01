@@ -7,20 +7,22 @@ use egui::{
     UiBuilder, Vec2, ViewportCommand, pos2, vec2,
 };
 use eklypse_core::i18n::T;
+use eklypse_core::news::{self, Tip};
 use eklypse_core::palette::CoverColors;
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::MotionKind;
-use eklypse_core::protocol::{Event, Notice, Request, Snapshot};
+use eklypse_core::protocol::{Event, Notice, Problem, Request, Snapshot};
 use eklypse_core::{Game, Profile, Rgb, Settings};
 
 use crate::icons::{self, Icon};
 use crate::pages::{clips, credits, editor, games, home, profiles, settings};
 use crate::preview::Preview;
-use crate::shelf::{Picture, Shelf};
+use crate::shelf::{Clip, Picture, Shelf};
 use crate::skin::{Atmosphere, Once, Skin, body, mix, settle, strong};
 use crate::sounds::Sounds;
+use crate::update::{Stage, Updater};
 use crate::widgets::{self, Tone};
-use crate::{Demo, Link, Options, demo, dial, sys};
+use crate::{Demo, Link, Options, demo, dial, ribbon, sys};
 
 const TITLE_BAR: f32 = 48.0;
 /// Espera antes de enviar un ajuste, para no escribir el disco en cada píxel de
@@ -40,7 +42,7 @@ pub enum Page {
 impl Page {
     fn from_name(name: &str) -> Self {
         match name {
-            "clips" | "editor" => Self::Clips,
+            "clips" | "editor" | "full" | "folder" | "picked" | "shot" => Self::Clips,
             "games" => Self::Games,
             "profiles" => Self::Profiles,
             "credits" => Self::Credits,
@@ -65,6 +67,11 @@ pub struct App {
     pub settings: settings::State,
     pub sounds: Sounds,
     pub preview: Preview,
+    pub updater: Updater,
+    /// El consejo de esta vez.
+    pub tip: Option<Tip>,
+    /// Se están enseñando las novedades.
+    pub news: bool,
     link: Link,
     locale: String,
     loaded: bool,
@@ -79,7 +86,8 @@ impl App {
     pub fn new(ctx: &Context, options: Options, link: Link) -> Self {
         let look = Profile::default().look;
         let accent = sys::accent();
-        let air = Atmosphere::new(Atmosphere::derive(&look, None, accent), sys::animations());
+        let air = Atmosphere::derive(&look, None, None, accent);
+        let air = Atmosphere::new(air, sys::animations());
         let shelf = Shelf::new(ctx, &options.paths);
         let page = options.demo.as_ref().map_or(Page::Home, |d| Page::from_name(&d.page));
         let mut app = Self {
@@ -97,6 +105,9 @@ impl App {
             settings: settings::State::default(),
             sounds: Sounds::new(if options.demo.is_some() { demo::SOUND } else { options.sound }),
             preview: Preview::new(options.drawing),
+            updater: Updater::default(),
+            tip: None,
+            news: false,
             link,
             locale: options.demo.as_ref().and_then(|d| d.locale.clone()).unwrap_or(options.locale),
             loaded: false,
@@ -120,6 +131,32 @@ impl App {
             self.page = page;
             self.editor = None;
             self.entered = Once::start(ctx, self.air.seconds(MotionKind::Interface, 0.2));
+        }
+    }
+
+    /// Abre un clip y lo apunta como el último visto.
+    pub fn watch_clip(&mut self, ctx: &Context, clip: Clip) {
+        self.shelf.library.last.clone_from(&clip.id);
+        self.editor = Some(editor::Editor::open(ctx, clip));
+    }
+
+    /// Pregunta por otra carpeta con clips y la suma a las que se miran.
+    pub fn add_folder(&mut self) {
+        let dialog = rfd::FileDialog::new().set_title(T::StoreMoreAdd.s());
+        let Some(folder) = dialog.pick_folder() else { return };
+        if !self.folders().contains(&folder) {
+            let mut settings = self.model.settings.clone();
+            settings.more_folders.push(folder);
+            self.put_settings(settings);
+            self.watch_folders();
+        }
+    }
+
+    /// Se asegura de que se miran todas las carpetas que tocan.
+    pub fn watch_folders(&mut self) {
+        let folders = self.folders();
+        if self.demo.is_none() && !self.shelf.watches(&folders) {
+            self.shelf.scan(folders);
         }
     }
 
@@ -176,6 +213,7 @@ impl App {
             .profiles
             .iter()
             .map(|p| p.storage.folder.clone().unwrap_or_else(Paths::default_clips))
+            .chain(self.model.settings.more_folders.iter().cloned())
             .collect();
         folders.sort();
         folders.dedup();
@@ -197,6 +235,9 @@ impl App {
                     if self.demo.is_none() && (!self.loaded || !self.shelf.watches(&folders)) {
                         self.shelf.scan(folders);
                     }
+                    if !self.loaded {
+                        self.greet(ctx);
+                    }
                     self.loaded = true;
                 }
                 Event::Status(status) => {
@@ -212,7 +253,12 @@ impl App {
                         self.shelf.rescan();
                     }
                 }
-                Event::Notice(notice) => self.notice = notice_text(&notice),
+                Event::Notice(notice) => {
+                    if notice == Notice::Problem(Problem::NoUpdate) {
+                        self.updater.stage = Stage::Idle;
+                    }
+                    self.notice = notice_text(&notice);
+                }
                 Event::Focus => {
                     ctx.send_viewport_cmd(ViewportCommand::Minimized(false));
                     ctx.send_viewport_cmd(ViewportCommand::Focus);
@@ -221,14 +267,51 @@ impl App {
         }
     }
 
-    /// Juego cuyos colores manda ahora: el que se está mirando o el que corre.
-    pub fn tint(&self) -> Option<CoverColors> {
-        let looked = match (&self.editor, self.page) {
+    /// Al abrirse la ventana: novedades, un consejo y mirar si hay otra versión.
+    fn greet(&mut self, ctx: &Context) {
+        self.news = self.model.settings.news;
+        self.tip = Tip::next(&self.model.settings);
+        if self.demo.is_none() && self.model.settings.updates {
+            self.updater.look(ctx, false);
+        }
+    }
+
+    fn update(&mut self) {
+        let ready = self.updater.poll();
+        if std::mem::take(&mut self.updater.asked) {
+            match self.updater.stage {
+                Stage::Newest => self.tell(T::GenUpdateNone.with(&[&news::VERSION]), ""),
+                Stage::Offline => self.say(T::UpdateFailed.s(), T::UpdateOffline.s()),
+                // Aún no se sabe.
+                Stage::Looking => self.updater.asked = true,
+                _ => {}
+            }
+        }
+        if !ready {
+            return;
+        }
+        if self.model.status.buffer.recording.is_some() {
+            self.updater.stage = Stage::Idle;
+            self.say(T::UpdateFailed.s(), T::UpdateBusy.s());
+            return;
+        }
+        self.flush();
+        self.send(Request::Update);
+    }
+
+    /// Colores del juego que se está mirando, si hay alguno.
+    fn looked(&self) -> Option<CoverColors> {
+        let game = match (&self.editor, self.page) {
             (Some(editor), _) => self.game(&editor.clip.game_id),
             (None, Page::Games) => self.games.chosen.as_deref().and_then(|id| self.game(id)),
             _ => None,
         };
-        looked.or(self.model.status.game.as_ref()).and_then(|g| g.colors)
+        game.and_then(|g| g.colors)
+    }
+
+    /// Los colores que mandan ahora: los de lo que se mira o los del juego que corre.
+    pub fn tint(&self) -> Option<CoverColors> {
+        self.looked().or_else(|| self.model.status.game.as_ref().and_then(|g| g.colors))
     }
 
     pub fn demo_page(&self) -> String {
@@ -284,6 +367,13 @@ impl eframe::App for App {
             demo::film(ctx, self, &demo);
         }
         self.shelf.poll(ctx);
+        self.update();
+        if let Some(colors) = self.looked()
+            && self.model.settings.last_colors != Some(colors)
+        {
+            self.model.settings.last_colors = Some(colors);
+            self.send(Request::Seen(colors));
+        }
         let now = ctx.input(|i| i.time);
         if let Some((_, changed)) = &self.pending {
             if now - changed >= SETTLE {
@@ -310,7 +400,8 @@ impl eframe::App for App {
         }
         let profile = self.profile();
         let (look, motion) = (profile.look.clone(), profile.motion.clone());
-        let theme = Atmosphere::derive(&look, self.tint(), self.system_accent);
+        let last = self.model.settings.last_colors;
+        let theme = Atmosphere::derive(&look, self.tint(), last, self.system_accent);
         self.air.steer(ctx, theme, &motion, self.pending.is_some());
         if (ctx.zoom_factor() - look.scale).abs() > 0.001 && !ctx.input(|i| i.pointer.any_down()) {
             ctx.set_zoom_factor(look.scale);
@@ -322,9 +413,17 @@ impl eframe::App for App {
         let skin = Skin::of(ui);
         CentralPanel::default().frame(Frame::new().fill(skin.ground)).show(ui, |ui| {
             let full = ui.max_rect();
+            if self.editor.as_ref().is_some_and(|e| e.full) {
+                editor::show(self, &mut ui.new_child(UiBuilder::new().max_rect(full)));
+                self.notice_bar(ui, full);
+                return;
+            }
             let bar = Rect::from_min_size(full.min, vec2(full.width(), TITLE_BAR));
             self.title_bar(ui, bar);
-            let rest = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+            let mut rest = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+            if self.editor.is_none() {
+                rest.min.y += ribbon::show(self, ui, rest);
+            }
             let t = settle(self.entered.progress(&ctx));
             // La página entra de lado apenas unos píxeles.
             let slide = vec2((1.0 - t) * 14.0, 0.0);
@@ -345,6 +444,10 @@ impl eframe::App for App {
                     Page::Credits => credits::show(self, &mut page),
                 }
             }
+            if self.news && self.page == Page::Home && self.editor.is_none() {
+                let below = Rect::from_min_max(pos2(full.left(), bar.bottom()), full.max);
+                ribbon::news(self, ui, below);
+            }
             self.notice_bar(ui, full);
             resize_edges(ui, full);
         });
@@ -355,6 +458,9 @@ impl eframe::App for App {
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
         self.flush();
+        if let Err(e) = self.shelf.library.save() {
+            log::warn!("no se pudo apuntar el último clip visto: {e}");
+        }
         // Da tiempo a que el último ajuste salga por la tubería.
         std::thread::sleep(std::time::Duration::from_millis(40));
     }
@@ -492,7 +598,7 @@ impl App {
         let Told { title, detail, until } = told.clone();
         let skin = Skin::of(ui);
         // En el editor, por encima de la línea de tiempo.
-        let lift = if self.page == Page::Clips && self.editor.is_some() { 190.0 } else { 52.0 };
+        let lift = if self.page == Page::Clips && self.editor.is_some() { 228.0 } else { 52.0 };
         let width = 560.0_f32.min(full.width() - 80.0);
         let rect =
             Rect::from_center_size(pos2(full.center().x, full.bottom() - lift), vec2(width, 60.0));

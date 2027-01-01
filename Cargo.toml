@@ -4,7 +4,7 @@ members = ["crates/*"]
 default-members = ["crates/app"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -25,6 +25,7 @@ eframe = { version = "0.38", default-features = false, features = ["glow"] }
 egui = { version = "0.38", default-features = false }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 log = { version = "0.4", features = ["std"] }
+png = "0.18"
 rfd = { version = "0.18", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -46,6 +47,7 @@ windows = { version = "0.101", features = [
     "Win32_Networking_WinHttp",
     "Win32_Globalization",
     "Win32_Security",
+    "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",

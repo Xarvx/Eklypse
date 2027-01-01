@@ -55,6 +55,15 @@ pub fn button(ui: &mut Ui, words: &str, tone: Tone) -> Response {
 
 /// Botón con una nota a la derecha, normalmente su atajo.
 pub fn button_with(ui: &mut Ui, words: &str, note: &str, tone: Tone) -> Response {
+    press(ui, None, words, note, tone)
+}
+
+/// Botón con un icono delante, si lo hay.
+pub fn button_icon(ui: &mut Ui, words: &str, icon: Option<Icon>, tone: Tone) -> Response {
+    press(ui, icon, words, "", tone)
+}
+
+fn press(ui: &mut Ui, icon: Option<Icon>, words: &str, note: &str, tone: Tone) -> Response {
     let skin = Skin::of(ui);
     let main = tone == Tone::Main;
     let (size, pad) = if main { (16.0, 18.0) } else { (14.5, 12.0) };
@@ -63,7 +72,8 @@ pub fn button_with(ui: &mut Ui, words: &str, note: &str, tone: Tone) -> Response
     let note = painter.layout_no_wrap(note.into(), body(size - 2.0), Color32::PLACEHOLDER);
     let gap = if note.size().x > 0.0 { 12.0 } else { 0.0 };
     let height = if main { 44.0 } else { HEIGHT };
-    let size = vec2(label.size().x + gap + note.size().x + pad * 2.0, height);
+    let lead = if icon.is_some() { 21.0 } else { 0.0 };
+    let size = vec2(lead + label.size().x + gap + note.size().x + pad * 2.0, height);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     let near = if enabled { hover(ui, &response) } else { 0.0 };
@@ -77,7 +87,11 @@ pub fn button_with(ui: &mut Ui, words: &str, note: &str, tone: Tone) -> Response
     let press = if response.is_pointer_button_down_on() { 1.0 } else { 0.0 };
     painter.rect_filled(rect.shrink(press), ROUND, fill.gamma_multiply(fade));
     let ink = ink.gamma_multiply(fade);
-    let left = pos2(rect.left() + pad, rect.center().y - label.size().y / 2.0);
+    if let Some(icon) = icon {
+        let at = pos2(rect.left() + pad + 7.0, rect.center().y);
+        icons::paint(&painter, Rect::from_center_size(at, Vec2::splat(15.0)), icon, ink);
+    }
+    let left = pos2(rect.left() + pad + lead, rect.center().y - label.size().y / 2.0);
     let right = pos2(rect.right() - pad - note.size().x, rect.center().y - note.size().y / 2.0);
     painter.galley(left, label, ink);
     painter.galley(right, note, ink.gamma_multiply(0.72));
@@ -280,8 +294,19 @@ pub fn pick<T: PartialEq + Clone>(
     current: &T,
     options: &[(T, String)],
 ) -> Option<T> {
+    pick_in(ui, 250.0, shown, current, options)
+}
+
+/// Como [`pick`], con otra anchura.
+pub fn pick_in<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    width: f32,
+    shown: &str,
+    current: &T,
+    options: &[(T, String)],
+) -> Option<T> {
     let skin = Skin::of(ui);
-    let width = 250.0_f32.min(ui.available_width());
+    let width = width.min(ui.available_width());
     let (rect, response) = ui.allocate_exact_size(vec2(width, HEIGHT), Sense::click());
     let near = hover(ui, &response);
     ui.painter().rect_filled(rect, ROUND, mix(skin.raised, skin.hover, near));
@@ -299,7 +324,7 @@ pub fn pick<T: PartialEq + Clone>(
     let response = response.on_hover_cursor(CursorIcon::PointingHand);
 
     let mut chosen = None;
-    Popup::menu(&response).width(width).gap(4.0).frame(menu_frame(&skin)).show(|ui| {
+    Popup::menu(&response).width(width.max(190.0)).gap(4.0).frame(menu_frame(&skin)).show(|ui| {
         ui.spacing_mut().item_spacing.y = 1.0;
         ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
             for (value, label) in options {
@@ -313,6 +338,32 @@ pub fn pick<T: PartialEq + Clone>(
         });
     });
     chosen
+}
+
+/// Una línea por la que se pasa de un momento a otro. Devuelve a dónde se lleva, de 0 a 1,
+/// mientras se tiene cogida.
+pub fn scrubber(ui: &mut Ui, id: Id, rect: Rect, place: f32, ink: [Color32; 3]) -> Option<f32> {
+    let [unlit, lit, knob] = ink;
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let held = response.is_pointer_button_down_on();
+    let near = ui.ctx().animate_bool_with_time(
+        id.with("cerca"),
+        held || response.hovered(),
+        Skin::of(ui).quick,
+    );
+    let moved = held
+        .then(|| response.interact_pointer_pos())
+        .flatten()
+        .map(|p| ((p.x - rect.left()) / rect.width()).clamp(0.0, 1.0));
+    let place = moved.unwrap_or(place).clamp(0.0, 1.0);
+    let (x, y) = (egui::lerp(rect.x_range(), place), rect.center().y);
+    let painter = ui.painter();
+    let thick = 3.0 + near;
+    painter.hline(rect.x_range(), y, Stroke::new(thick, unlit));
+    painter.hline(rect.left()..=x, y, Stroke::new(thick, lit));
+    painter.circle_filled(pos2(x, y), 6.0 + near * 1.5, knob);
+    response.on_hover_cursor(CursorIcon::PointingHand);
+    moved
 }
 
 pub fn menu_frame(skin: &Skin) -> Frame {

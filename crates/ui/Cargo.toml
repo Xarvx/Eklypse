@@ -17,6 +17,7 @@ eklypse-games.workspace = true
 eklypse-mp4.workspace = true
 image.workspace = true
 log.workspace = true
+png.workspace = true
 rfd.workspace = true
 serde.workspace = true
 serde_json.workspace = true

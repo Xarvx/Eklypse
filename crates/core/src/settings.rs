@@ -18,10 +18,27 @@ pub struct Settings {
     pub autostart: bool,
     /// Descargar de Steam las carátulas que no estén ya en el disco.
     pub online_covers: bool,
-    /// Ya se ha visto la bienvenida.
-    pub welcomed: bool,
     /// Grabar todo el escritorio desde que se abre Eklypse, en lugar de solo los juegos.
     pub desktop: bool,
+    /// Versión que guardó estos ajustes. Las anteriores a la 0.3 no lo apuntaban.
+    pub version: String,
+    /// De qué versión se viene, si se ha actualizado alguna vez.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub came_from: String,
+    /// Quedan novedades por enseñar.
+    pub news: bool,
+    /// Buscar versiones nuevas al abrir la ventana.
+    pub updates: bool,
+    pub tips: bool,
+    /// Consejos ya leídos.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tips_seen: Vec<String>,
+    /// Colores de la última carátula que se vio.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_colors: Option<CoverColors>,
+    /// Otras carpetas en las que hay clips, además de donde se guardan.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_folders: Vec<PathBuf>,
     /// Ajustes por juego, por identificador.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub games: BTreeMap<String, GamePrefs>,
@@ -37,8 +54,15 @@ impl Default for Settings {
             language: Language::Auto,
             autostart: false,
             online_covers: true,
-            welcomed: false,
             desktop: false,
+            version: String::new(),
+            came_from: String::new(),
+            news: false,
+            updates: true,
+            tips: true,
+            tips_seen: Vec::new(),
+            last_colors: None,
+            more_folders: Vec::new(),
             games: BTreeMap::new(),
             manual: Vec::new(),
         }
@@ -46,6 +70,22 @@ impl Default for Settings {
 }
 
 impl Settings {
+    /// Al arrancar: si los había guardado otra versión, devuelve cuál. `None` si es la
+    /// misma o si Eklypse no se había abierto nunca, que es lo que dice `fresh`.
+    pub fn move_to(&mut self, version: &str, fresh: bool) -> Option<String> {
+        if self.version == version {
+            return None;
+        }
+        let before = std::mem::replace(&mut self.version, version.to_owned());
+        let before = if before.is_empty() { "0.2.0".to_owned() } else { before };
+        if fresh {
+            return None;
+        }
+        self.came_from.clone_from(&before);
+        self.news = newer(version, &before);
+        Some(before)
+    }
+
     pub fn prefs(&self, game_id: &str) -> GamePrefs {
         self.games.get(game_id).cloned().unwrap_or_default()
     }
@@ -73,6 +113,15 @@ impl Settings {
             game.colors = Some(colors);
         }
     }
+}
+
+/// Si una versión como `1.2.3` es posterior a otra. Lo que no se entiende no lo es.
+pub fn newer(version: &str, than: &str) -> bool {
+    let read = |text: &str| -> Option<Vec<u32>> {
+        let text = text.trim().trim_start_matches('v');
+        text.split('.').map(|part| part.parse().ok()).collect()
+    };
+    matches!((read(version), read(than)), (Some(a), Some(b)) if a > b)
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -130,6 +179,30 @@ mod tests {
         settings.manual.push(Game::new(Origin::Manual, "juego.exe", "Mi juego"));
         let text = toml::to_string_pretty(&settings).unwrap();
         assert_eq!(toml::from_str::<Settings>(&text).unwrap(), settings);
+    }
+
+    #[test]
+    fn cual_es_mas_nueva() {
+        assert!(newer("v0.3.0", "0.2.0") && newer("0.10.0", "0.9.9") && newer("1.0", "0.9.9"));
+        assert!(!newer("0.3.0", "0.3.0") && !newer("0.2.9", "0.3.0"));
+        assert!(!newer("rara", "0.3.0") && !newer("0.4.0-beta", "0.3.0"));
+    }
+
+    #[test]
+    fn se_nota_que_se_ha_actualizado() {
+        let mut fresh = Settings::default();
+        assert_eq!(fresh.move_to("0.3.0", true), None, "es la primera vez");
+        assert!(!fresh.news && fresh.version == "0.3.0");
+
+        let mut old: Settings = toml::from_str("autostart = true\n").unwrap();
+        assert_eq!(old.move_to("0.3.0", false).as_deref(), Some("0.2.0"));
+        assert!(old.news && old.came_from == "0.2.0");
+        old.news = false;
+        assert_eq!(old.move_to("0.3.0", false), None);
+        assert!(!old.news);
+        // Volver atrás no tiene novedades que contar.
+        assert_eq!(old.move_to("0.2.9", false).as_deref(), Some("0.3.0"));
+        assert!(!old.news);
     }
 
     #[test]

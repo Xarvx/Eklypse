@@ -6,7 +6,7 @@ use eklypse_core::i18n::{Lang, T};
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{
     AppSound, Audio, Board, Buffer, Capture, Codec, ColorSource, Controls, Corner, Method, Profile,
-    Quality, Resolution, Timing,
+    Quality, Resolution, Spare, Timing,
 };
 use eklypse_core::protocol::Request;
 use eklypse_core::settings::Language;
@@ -109,7 +109,8 @@ pub fn show(app: &mut App, ui: &mut Ui) {
         let place = Rect::from_min_size(page.cursor().min, vec2(wide, Preview::HEIGHT));
         let mut stage = page.new_child(UiBuilder::new().id_salt("esquina").max_rect(place));
         let profile = app.profile().clone();
-        let accent = profile.look.colors(app.tint(), app.system_accent).accent;
+        let last = app.model.settings.last_colors;
+        let accent = profile.look.colors(app.tint(), last, app.system_accent).accent;
         app.preview.show(&mut stage, &profile.controls, accent);
         page.add_space(Preview::HEIGHT + 6.0);
     }
@@ -127,7 +128,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
             Tab::Alerts => alerts(app, ui, &mut profile),
             Tab::Look => look(ui, &mut profile),
             Tab::Motion => motion(app, ui, &mut profile),
-            Tab::Storage => storage(ui, &mut profile),
+            Tab::Storage => storage(app, ui, &mut profile),
             Tab::General => general(app, ui),
         }
         ui.add_space(40.0);
@@ -472,6 +473,7 @@ fn keys(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
         (T::KeyRecord, T::KeyRecordHint),
         (T::KeyPause, T::KeyPauseHint),
         (T::TrayOpen, T::KeyOpenHint),
+        (T::ShotTake, T::ShotHint),
     ];
     if app.settings.listening.is_some() {
         match pressed(ui) {
@@ -518,11 +520,14 @@ fn keys(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
             }
         });
     }
+    row(ui, T::ShotAnywhere.s(), T::ShotAnywhereHint.s(), |ui| {
+        toggle(ui, &mut profile.shots.anywhere)
+    });
 }
 
-fn slots(profile: &mut Profile) -> [&mut Option<Hotkey>; 4] {
+fn slots(profile: &mut Profile) -> [&mut Option<Hotkey>; 5] {
     let h = &mut profile.hotkeys;
-    [&mut h.save, &mut h.record, &mut h.pause, &mut h.open]
+    [&mut h.save, &mut h.record, &mut h.pause, &mut h.open, &mut h.shot]
 }
 
 enum Heard {
@@ -587,7 +592,17 @@ fn look(ui: &mut Ui, profile: &mut Profile) {
         ];
         choice(ui, &mut l.color, &options);
     });
-    if l.color == ColorSource::Fixed {
+    if l.color == ColorSource::Cover {
+        row(ui, T::LookSpare.s(), T::LookSpareHint.s(), |ui| {
+            let options = [
+                (Spare::Eclipse, T::LookSpareEclipse.s()),
+                (Spare::Last, T::LookSpareLast.s()),
+                (Spare::Own, T::LookSpareOwn.s()),
+            ];
+            choice(ui, &mut l.spare, &options);
+        });
+    }
+    if l.color == ColorSource::Fixed || (l.color == ColorSource::Cover && l.spare == Spare::Own) {
         ui.add_space(14.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 10.0);
@@ -661,7 +676,7 @@ fn motion(app: &App, ui: &mut Ui, profile: &mut Profile) {
     }
 }
 
-fn storage(ui: &mut Ui, profile: &mut Profile) {
+fn storage(app: &mut App, ui: &mut Ui, profile: &mut Profile) {
     let s = &mut profile.storage;
     let folder = s.folder.clone().unwrap_or_else(Paths::default_clips);
     row(ui, T::StoreFolder.s(), &folder.display().to_string(), |ui| {
@@ -692,6 +707,31 @@ fn storage(ui: &mut Ui, profile: &mut Profile) {
     ui.add_space(10.0);
     let color = Skin::of(ui).dim;
     text(ui, T::StoreNameHint.s(), body(13.0), color);
+
+    widgets::heading(ui, T::StoreMore.s());
+    text(ui, T::StoreMoreHint.s(), body(13.5), color);
+    ui.add_space(6.0);
+    let mut gone = None;
+    for (i, folder) in app.model.settings.more_folders.iter().enumerate() {
+        let name = folder.file_name().unwrap_or(folder.as_os_str()).to_string_lossy();
+        ui.push_id(i, |ui| {
+            row(ui, &name, &folder.display().to_string(), |ui| {
+                if button(ui, T::StoreMoreRemove.s(), Tone::Quiet).clicked() {
+                    gone = Some(i);
+                }
+            });
+        });
+    }
+    if let Some(i) = gone {
+        let mut settings = app.model.settings.clone();
+        settings.more_folders.remove(i);
+        app.put_settings(settings);
+        app.watch_folders();
+    }
+    ui.add_space(10.0);
+    if button(ui, T::StoreMoreAdd.s(), Tone::Plain).clicked() {
+        app.add_folder();
+    }
 }
 
 fn general(app: &mut App, ui: &mut Ui) {
@@ -712,6 +752,19 @@ fn general(app: &mut App, ui: &mut Ui) {
     });
     row(ui, T::GenAutostart.s(), T::GenAutostartHint.s(), |ui| toggle(ui, &mut s.autostart));
     row(ui, T::GenCovers.s(), T::GenCoversHint.s(), |ui| toggle(ui, &mut s.online_covers));
+    row(ui, T::GenUpdates.s(), T::GenUpdatesHint.s(), |ui| {
+        toggle(ui, &mut s.updates);
+        if button(ui, T::GenUpdateNow.s(), Tone::Plain).clicked() {
+            app.updater.look(&ui.ctx().clone(), true);
+        }
+    });
+    row(ui, T::GenNews.s(), eklypse_core::news::VERSION, |ui| {
+        if button(ui, T::GenNewsOpen.s(), Tone::Plain).clicked() {
+            app.news = true;
+            app.go(&ui.ctx().clone(), Page::Home);
+        }
+    });
+    row(ui, T::GenTips.s(), T::GenTipsHint.s(), |ui| toggle(ui, &mut s.tips));
     row(ui, T::GenFiles.s(), T::GenFilesHint.s(), |ui| {
         if button(ui, T::GenFilesOpen.s(), Tone::Plain).clicked() {
             crate::sys::open(&app.paths.config);

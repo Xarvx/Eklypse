@@ -375,8 +375,11 @@ mod tests {
 
     #[test]
     fn reparto_en_pistas() {
-        let mut audio =
-            Audio { apps: vec![AppSound::new("llamadas.exe", "Llamadas")], ..Audio::default() };
+        let mut audio = Audio {
+            others: false,
+            apps: vec![AppSound::new("llamadas.exe", "Llamadas")],
+            ..Audio::default()
+        };
         let names = |l: &Layout, a: &Audio| -> Vec<String> {
             l.describe(a).into_iter().map(|t| t.0).collect()
         };

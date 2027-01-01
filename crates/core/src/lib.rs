@@ -12,6 +12,8 @@ pub mod controls;
 pub mod game;
 pub mod hotkey;
 pub mod i18n;
+pub mod library;
+pub mod news;
 pub mod palette;
 pub mod paths;
 pub mod profile;

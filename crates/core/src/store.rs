@@ -35,8 +35,44 @@ impl Store {
         self.profile_dir(id).join("emblem.png")
     }
 
+    /// Aquí no ha guardado nada nadie todavía.
+    pub fn is_empty(&self) -> bool {
+        let names = ["settings.toml", "profiles", "library.json", "favorites.json"];
+        !names.iter().any(|name| self.root.join(name).exists())
+    }
+
     pub fn load_settings(&self) -> Settings {
-        read_or_default(&self.settings_path(), |text| toml::from_str(text))
+        read_kept(&self.settings_path(), |text| toml::from_str(text).ok()).unwrap_or_default()
+    }
+
+    /// Guarda aparte todo lo del usuario tal como lo dejó otra versión, antes de que
+    /// esta lo toque. Se conservan las últimas.
+    pub fn snapshot(&self, version: &str) -> io::Result<()> {
+        const KEEP: usize = 3;
+        let all = self.root.join("backups");
+        let target = all.join(version);
+        if target.exists() {
+            return Ok(());
+        }
+        // Con otro nombre hasta que esté entera.
+        let partial = all.join(format!("{version}.parcial"));
+        let _ = fs::remove_dir_all(&partial);
+        copy_files(&self.root, &partial)?;
+        for entry in fs::read_dir(self.root.join("profiles")).into_iter().flatten().flatten() {
+            if entry.file_type()?.is_dir() {
+                copy_files(&entry.path(), &partial.join("profiles").join(entry.file_name()))?;
+            }
+        }
+        fs::rename(&partial, &target)?;
+        let mut old: Vec<_> = fs::read_dir(&all)?
+            .flatten()
+            .filter_map(|e| Some((e.metadata().ok()?.modified().ok()?, e.path())))
+            .collect();
+        old.sort();
+        for (_, path) in old.iter().rev().skip(KEEP) {
+            let _ = fs::remove_dir_all(path);
+        }
+        Ok(())
     }
 
     pub fn save_settings(&self, settings: &Settings) -> io::Result<()> {
@@ -51,7 +87,9 @@ impl Store {
             .flatten()
             .filter_map(|entry| {
                 let file = entry.path().join("profile.toml");
-                let mut profile = file.is_file().then(|| read_or_default(&file, Profile::parse))?;
+                let here = file.is_file() || beside(&file).is_file();
+                let read = |text: &str| Profile::parse(text).ok();
+                let mut profile = here.then(|| read_kept(&file, read).unwrap_or_default())?;
                 // Manda el nombre de la carpeta: permite copiar un perfil a mano.
                 profile.id = entry.file_name().to_str()?.to_owned();
                 profile.sanitize();
@@ -72,7 +110,7 @@ impl Store {
     pub fn delete_profile(&self, id: &str) -> io::Result<()> {
         let dir = self.profile_dir(id);
         // Se borra lo que Eklypse creó; si el usuario dejó algo más, se respeta.
-        for name in ["profile.toml", "emblem.png"] {
+        for name in ["profile.toml", "profile.toml.bak", "profile.roto", "emblem.png"] {
             match fs::remove_file(dir.join(name)) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
                 _ => {}
@@ -95,27 +133,76 @@ impl Store {
     }
 }
 
-/// Lee un TOML. Si está dañado lo aparta con extensión `.roto` en vez de
-/// machacarlo: el usuario puede querer rescatar algo.
-fn read_or_default<T: Default>(
-    path: &Path,
-    parse: impl Fn(&str) -> Result<T, toml::de::Error>,
-) -> T {
-    let Ok(text) = fs::read_to_string(path) else { return T::default() };
-    parse(&text).unwrap_or_else(|_| {
+/// Los archivos de una carpeta, sin lo que haya dentro de otras.
+fn copy_files(from: &Path, to: &Path) -> io::Result<()> {
+    fs::create_dir_all(to)?;
+    for entry in fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// Donde se guarda la versión anterior de un archivo.
+fn beside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".bak");
+    name.into()
+}
+
+/// Lee un archivo escrito con [`write_kept`]. Si está dañado lo aparta con extensión
+/// `.roto`, por si se puede rescatar algo, y recurre a la versión anterior.
+pub fn read_kept<T>(path: &Path, parse: impl Fn(&str) -> Option<T>) -> Option<T> {
+    // Si no está, puede que el equipo se apagara justo entre los dos pasos de guardarlo.
+    if let Ok(data) = read_patiently(path) {
+        if let Some(value) = std::str::from_utf8(&data).ok().and_then(&parse) {
+            return Some(value);
+        }
         let _ = fs::rename(path, path.with_extension("roto"));
-        T::default()
-    })
+    }
+    parse(&fs::read_to_string(beside(path)).ok()?)
+}
+
+/// Un antivirus puede tener el archivo cogido un momento, y darlo por perdido sería
+/// empezar de cero.
+fn read_patiently(path: &Path) -> io::Result<Vec<u8>> {
+    let mut tries = 0;
+    loop {
+        match fs::read(path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound && tries < 10 => {
+                tries += 1;
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            done => return done,
+        }
+    }
 }
 
 fn write_toml(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let text = toml::to_string_pretty(value).map_err(io::Error::other)?;
-    write_atomic(path, text.as_bytes())
+    write_kept(path, text.as_bytes())
+}
+
+/// Como [`write_atomic`], y además conserva al lado lo que había.
+pub fn write_kept(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    if fs::read(path).is_ok_and(|now| now == bytes) {
+        return Ok(());
+    }
+    let temp = write_temp(path, bytes)?;
+    // Si no se puede conservar lo anterior, al menos que se guarde lo nuevo.
+    let _ = fs::rename(path, beside(path));
+    fs::rename(temp, path)
 }
 
 /// Escribe en un temporal y renombra: un corte de luz deja el archivo viejo o
 /// el nuevo, nunca medio.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::rename(write_temp(path, bytes)?, path)
+}
+
+fn write_temp(path: &Path, bytes: &[u8]) -> io::Result<PathBuf> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
@@ -123,8 +210,7 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = fs::File::create(&temp)?;
     file.write_all(bytes)?;
     file.sync_all()?;
-    drop(file);
-    fs::rename(&temp, path)
+    Ok(temp)
 }
 
 #[cfg(test)]
@@ -183,6 +269,44 @@ mod tests {
         fs::write(temp.0.join("settings.toml"), "esto = [no es toml").unwrap();
         assert_eq!(store.load_settings(), Settings::default());
         assert!(temp.0.join("settings.roto").exists());
+    }
+
+    #[test]
+    fn si_se_rompe_vuelve_lo_anterior() {
+        let temp = Temp::new("anterior");
+        let store = Store::new(&temp.0);
+        let mut profile = Profile { name: "Uno".into(), ..Profile::default() };
+        store.save_profile(&profile).unwrap();
+        profile.capture.seconds = 45;
+        store.save_profile(&profile).unwrap();
+        profile.capture.seconds = 60;
+        store.save_profile(&profile).unwrap();
+        let file = store.profile_dir(&profile.id).join("profile.toml");
+        fs::write(&file, [0u8; 200]).unwrap();
+        assert_eq!(store.load_profiles()[0].capture.seconds, 45);
+        // Un apagón entre los dos pasos de guardar deja solo la copia.
+        store.save_profile(&profile).unwrap();
+        fs::remove_file(&file).unwrap();
+        assert_eq!(store.load_profiles()[0].name, "Uno");
+        store.delete_profile(&profile.id).unwrap();
+        assert!(!store.profile_dir(&profile.id).exists());
+    }
+
+    #[test]
+    fn antes_de_actualizar_se_guarda_una_copia() {
+        let temp = Temp::new("copias");
+        let store = Store::new(&temp.0);
+        store.save_settings(&Settings::default()).unwrap();
+        store.save_profile(&Profile::default()).unwrap();
+        for version in ["0.1.0", "0.2.0", "0.3.0", "0.4.0"] {
+            store.snapshot(version).unwrap();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let backups = temp.0.join("backups");
+        assert!(!backups.join("0.1.0").exists() && backups.join("0.2.0").exists());
+        let old = Store::new(backups.join("0.4.0"));
+        assert_eq!(old.load_profiles(), store.load_profiles());
+        assert!(backups.join("0.4.0/settings.toml").is_file());
     }
 
     #[test]

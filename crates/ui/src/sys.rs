@@ -97,9 +97,11 @@ mod windows_impl {
         }
     }
 
-    /// Pone el archivo en el portapapeles, listo para pegarlo en un chat.
-    pub fn copy(file: &Path) -> windows::core::Result<()> {
-        let name: Vec<u16> = HSTRING::from(file).iter().copied().chain([0, 0]).collect();
+    /// Pone archivos en el portapapeles, listos para pegarlos en un chat.
+    pub fn copy(files: &[&Path]) -> windows::core::Result<()> {
+        // Cada nombre acaba en un cero, y la lista en otro.
+        let ended = |f: &&Path| HSTRING::from(*f).iter().copied().chain([0]).collect::<Vec<_>>();
+        let name: Vec<u16> = files.iter().flat_map(ended).chain([0]).collect();
         let head = size_of::<DROPFILES>();
         // SAFETY: se reserva justo lo que se escribe; si el portapapeles acepta
         // la memoria pasa a ser suya, y si no, se libera.
@@ -156,7 +158,7 @@ mod other {
         if status.success() { Ok(()) } else { Err(io::Error::other("gio trash")) }
     }
 
-    pub fn copy(_: &Path) -> io::Result<()> {
+    pub fn copy(_: &[&Path]) -> io::Result<()> {
         Err(io::ErrorKind::Unsupported.into())
     }
 }

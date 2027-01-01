@@ -17,8 +17,8 @@ use eklypse_core::palette::CoverColors;
 use eklypse_core::paths::Paths;
 use eklypse_core::profile::{Alerts, Hotkeys, Motion, Profile};
 use eklypse_core::protocol::{
-    BufferStatus, Event, Job, Notice, Order, Phase, Problem, Report, Request, SavedClip, Snapshot,
-    Status, VideoInfo,
+    BufferStatus, Event, Job, Notice, Order, Phase, Problem, Report, Request, SavedClip, Shot,
+    ShotReply, Snapshot, Status, VideoInfo,
 };
 use eklypse_core::settings::Settings;
 use eklypse_core::store::Store;
@@ -39,6 +39,7 @@ pub enum Action {
     Pause,
     Record,
     Open,
+    Shot,
 }
 
 #[derive(Debug)]
@@ -57,6 +58,10 @@ pub enum Input {
     Library(LibraryReply),
     /// Atajos que Windows no ha dejado registrar.
     HotkeysTaken(Vec<Hotkey>),
+    /// Ha terminado una captura de pantalla.
+    Shot(ShotReply),
+    /// La versión nueva no ha podido ocupar su sitio.
+    UpdateFailed,
     Quit,
 }
 
@@ -70,6 +75,12 @@ pub enum Effect {
     Hotkeys(Option<Hotkeys>),
     Autostart(bool),
     Library(Box<LibraryTask>),
+    /// Hacer una captura de pantalla.
+    Shot(Box<Shot>),
+    /// Cambiarse por la versión descargada y volver a abrir.
+    Update,
+    /// Se viene de otra versión: poner al día lo que dejó el instalador.
+    Upgraded,
     /// Avisar cuando termine este proceso.
     WatchProcess(u32),
     /// Volver a mirar la ventana en primer plano dentro de un rato.
@@ -179,11 +190,30 @@ fn library_file(paths: &Paths) -> PathBuf {
     paths.cache.join("juegos.json")
 }
 
+/// Eklypse no se ha abierto nunca en este equipo. La 0.2 no guardaba los ajustes hasta que
+/// se tocaban, pero sí los juegos.
+pub fn never_opened(paths: &Paths) -> bool {
+    Store::new(&paths.config).is_empty() && !library_file(paths).exists()
+}
+
 impl Brain {
     pub fn new(paths: Paths, locale: String) -> Self {
         let store = Store::new(&paths.config);
-        let settings = store.load_settings();
+        let mut settings = store.load_settings();
         settings.language.apply(&locale);
+        let before = settings.clone();
+        let upgraded = settings.move_to(eklypse_core::news::VERSION, never_opened(&paths));
+        if let Some(version) = &upgraded {
+            log::info!("se viene de la versión {version}");
+            if let Err(e) = store.snapshot(version) {
+                log::error!("no se pudo hacer la copia de seguridad: {e}");
+            }
+        }
+        if settings != before
+            && let Err(e) = store.save_settings(&settings)
+        {
+            log::error!("no se pudo guardar la configuración: {e}");
+        }
         let profiles = store.load_profiles();
         let known: Vec<Game> = std::fs::read(library_file(&paths))
             .ok()
@@ -205,8 +235,8 @@ impl Brain {
             recorder_busy: false,
             effects: Vec::new(),
         };
-        let hotkeys = brain.profile().hotkeys.clone();
-        brain.effects.push(Effect::Hotkeys(Some(hotkeys)));
+        brain.effects.extend(upgraded.map(|_| Effect::Upgraded));
+        brain.push_hotkeys();
         brain.effects.push(Effect::Tray);
         if brain.settings.autostart {
             // Por si ahora se abre desde otra carpeta: Windows seguiría arrancando la vieja.
@@ -248,6 +278,16 @@ impl Brain {
             Input::HotkeysTaken(keys) => {
                 let names = keys.iter().map(ToString::to_string).collect();
                 self.tell_window(Event::Notice(Notice::HotkeysTaken(names)));
+            }
+            Input::Shot(ShotReply::Saved(shot)) => self.saved(*shot),
+            Input::Shot(ShotReply::Failed(problem)) => self.trouble(problem),
+            Input::UpdateFailed => {
+                self.trouble(Problem::NoUpdate);
+                // Se había dejado todo para hacer el cambio.
+                match self.settings.desktop {
+                    true => self.set_desktop(true),
+                    false => self.effects.push(Effect::LookAgain(Duration::ZERO)),
+                }
             }
             Input::Quit => {
                 self.end_session();
@@ -291,7 +331,30 @@ impl Brain {
     /// Color de lo que se pinta fuera de la ventana.
     pub fn colors(&self) -> CoverColors {
         let game = self.session.as_ref().and_then(|s| s.game.colors);
-        self.profile().look.colors(game, None)
+        self.profile().look.colors(game, self.settings.last_colors, None)
+    }
+
+    /// Recuerda los colores de la última carátula, por si luego no hay ninguna.
+    fn seen(&mut self, colors: CoverColors) {
+        if self.settings.last_colors != Some(colors) {
+            self.settings.last_colors = Some(colors);
+            self.written(self.store.save_settings(&self.settings));
+            self.push_snapshot();
+        }
+    }
+
+    /// Los atajos que valen ahora. El de las capturas de pantalla, salvo que se pida otra
+    /// cosa, solo se le quita a los demás programas mientras hay un juego.
+    fn push_hotkeys(&mut self) {
+        let mut hotkeys = self.profile().hotkeys.clone();
+        if !self.can_shoot() {
+            hotkeys.shot = None;
+        }
+        self.effects.push(Effect::Hotkeys(Some(hotkeys)));
+    }
+
+    fn can_shoot(&self) -> bool {
+        self.profile().shots.anywhere || self.session.is_some()
     }
 
     // --- Perfiles -----------------------------------------------------------
@@ -395,10 +458,16 @@ impl Brain {
             self.illustrate(vec![game.clone()]);
         }
         self.effects.push(Effect::WatchProcess(seen.pid));
+        let colors = game.colors;
         self.session = Some(Session::new(game, seen.window, seen.pid));
+        if let Some(colors) = colors {
+            self.seen(colors);
+        }
         // El perfil puede cambiar con el juego, y sus atajos con él.
         if prefs.profile.is_some() {
             self.profile_changed();
+        } else {
+            self.push_hotkeys();
         }
         self.begin(prefs.capture.unwrap_or(self.profile().capture.automatic));
     }
@@ -434,6 +503,7 @@ impl Brain {
         // El fondo de pantalla hace de carátula, y puede no ser el de la última vez.
         self.illustrate(vec![game.clone()]);
         self.session = Some(Session { front: false, ..Session::new(game, 0, 0) });
+        self.push_hotkeys();
         self.begin(now);
     }
 
@@ -448,6 +518,8 @@ impl Brain {
         }
         if own_profile {
             self.profile_changed();
+        } else {
+            self.push_hotkeys();
         }
         self.changed();
     }
@@ -510,7 +582,30 @@ impl Brain {
                 }
             }
             Action::Record => self.set_recording(!self.recording()),
+            Action::Shot => self.shoot(),
         }
+    }
+
+    /// Una captura de pantalla: del juego si está delante, o de la pantalla entera si se
+    /// graba el escritorio o se ha pedido que valga para todo.
+    fn shoot(&mut self) {
+        let profile = self.profile();
+        let front = self.session.as_ref().filter(|s| s.front && !self.desktop);
+        let (window, game) = match front {
+            Some(session) => (session.window, session.game.clone()),
+            None if self.desktop || profile.shots.anywhere => (0, Game::desktop()),
+            None => return self.trouble(Problem::NoShot),
+        };
+        let root = profile.storage.folder.clone().unwrap_or_else(Paths::default_clips);
+        let shot = Shot {
+            window,
+            folder: clip::folder_for(&root, profile.storage.by_game, &game.name),
+            game_id: game.id,
+            game: game.name,
+            profile: profile.name.clone(),
+            template: profile.storage.template.clone(),
+        };
+        self.effects.push(Effect::Shot(Box::new(shot)));
     }
 
     fn set_paused(&mut self, paused: bool) {
@@ -592,8 +687,12 @@ impl Brain {
     fn saved(&mut self, clip: SavedClip) {
         let title = if clip.recording { T::AlertRecorded } else { T::AlertSaved };
         let detail = if clip.copy.is_some() { T::AlertClipTwice } else { T::AlertClipOf };
-        let detail = detail.with(&[&clip::duration(clip.seconds), &clip.game]);
-        self.alert(title.s().into(), detail, Tone::Saved);
+        if clip.shot {
+            self.alert(T::ShotSaved.s().into(), clip.game.clone(), Tone::Saved);
+        } else {
+            let detail = detail.with(&[&clip::duration(clip.seconds), &clip.game]);
+            self.alert(title.s().into(), detail, Tone::Saved);
+        }
         self.tell_window(Event::Saved(Box::new(clip)));
     }
 
@@ -633,8 +732,7 @@ impl Brain {
             self.push_snapshot();
         } else {
             // Se ha podido cerrar mientras elegía un atajo.
-            let hotkeys = self.profile().hotkeys.clone();
-            self.effects.push(Effect::Hotkeys(Some(hotkeys)));
+            self.push_hotkeys();
         }
         if self.recorder_busy {
             self.effects.push(Effect::Recorder(Order::Watch(open)));
@@ -644,6 +742,12 @@ impl Brain {
     fn request(&mut self, request: Request) {
         match request {
             Request::SaveClip => self.act(Action::Save),
+            Request::TakeShot => self.act(Action::Shot),
+            Request::Seen(colors) => self.seen(colors),
+            Request::Update => {
+                self.end_session();
+                self.effects.push(Effect::Update);
+            }
             Request::SetPaused(paused) => self.set_paused(paused),
             Request::SetRecording(on) => self.set_recording(on),
             Request::SetDesktop(on) => self.set_desktop(on),
@@ -690,8 +794,11 @@ impl Brain {
                 self.alert(title, detail, Tone::Saved);
             }
             Request::SuspendHotkeys(off) => {
-                let hotkeys = (!off).then(|| self.profile().hotkeys.clone());
-                self.effects.push(Effect::Hotkeys(hotkeys));
+                if off {
+                    self.effects.push(Effect::Hotkeys(None));
+                } else {
+                    self.push_hotkeys();
+                }
             }
             Request::Quit => self.handle(Input::Quit),
         }
@@ -737,8 +844,7 @@ impl Brain {
     /// Reenvía al grabador lo que dependa del perfil. Él decide si puede seguir
     /// como está o tiene que volver a empezar.
     fn profile_changed(&mut self) {
-        let hotkeys = self.profile().hotkeys.clone();
-        self.effects.push(Effect::Hotkeys(Some(hotkeys)));
+        self.push_hotkeys();
         if self.recorder_busy {
             self.send_job();
         }
@@ -810,12 +916,17 @@ impl Brain {
                     None if game.origin != Origin::Manual => games.push((*game).clone()),
                     None => {}
                 }
+                let mut colors = None;
                 if let Some(session) = &mut self.session
                     && session.game.id == game.id
                 {
                     session.game = *game;
                     self.settings.apply(&mut session.game);
+                    colors = session.game.colors;
                     self.effects.push(Effect::Tray);
+                }
+                if let Some(colors) = colors {
+                    self.seen(colors);
                 }
                 self.set_library(games);
             }
@@ -1023,6 +1134,71 @@ mod tests {
     }
 
     #[test]
+    fn capturas_de_pantalla() {
+        let mut b = Bench::new("capturas");
+        let keys = |effects: &[Effect]| {
+            let last = effects.iter().rev().find_map(|e| match e {
+                Effect::Hotkeys(Some(keys)) => Some(keys.shot.is_some()),
+                _ => None,
+            });
+            last.expect("los atajos no han cambiado")
+        };
+        let shot = |effects: Vec<Effect>| {
+            let only = |e| if let Effect::Shot(shot) = e { Some(*shot) } else { None };
+            effects.into_iter().find_map(only)
+        };
+        let close = |b: &mut Bench| b.send(Input::GameClosed(70));
+        assert_eq!(shot(b.send(Input::Do(Action::Shot))), None, "sin juego, nada");
+        assert!(keys(&b.send(hades((1920, 1080)))));
+        let taken = shot(b.send(Input::Do(Action::Shot))).unwrap();
+        assert_eq!((taken.window, &*taken.game), (7, "Hades II"));
+        b.send(notepad());
+        assert_eq!(shot(b.send(Input::Do(Action::Shot))), None, "saldría lo que hay delante");
+        assert!(!keys(&close(&mut b)), "sin juego, las teclas son de quien las quiera");
+
+        let mut profile = b.brain.profiles[0].clone();
+        profile.shots.anywhere = true;
+        assert!(keys(&b.send(Input::FromWindow(Request::PutProfile(Box::new(profile))))));
+        let taken = shot(b.send(Input::Do(Action::Shot))).unwrap();
+        assert_eq!((taken.window, &*taken.game), (0, T::Desktop.s()));
+        b.send(hades((1920, 1080)));
+        assert!(keys(&close(&mut b)));
+    }
+
+    #[test]
+    fn los_ultimos_colores_se_recuerdan() {
+        let mut b = Bench::new("colores");
+        let blue = CoverColors::from_single(Rgb(10, 60, 200));
+        b.send(Input::FromWindow(Request::Seen(blue)));
+        let again = Brain::new(b.brain.paths.clone(), "es-ES".into());
+        assert_eq!(again.settings.last_colors, Some(blue));
+        b.send(hades((1920, 1080)));
+        assert_eq!(b.brain.settings.last_colors, Some(CoverColors::TOTALITY));
+    }
+
+    #[test]
+    fn al_actualizar_se_guarda_una_copia_y_hay_novedades() {
+        let root = std::env::temp_dir().join(format!("ek-cerebro-sube-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let profile = root.join("profiles").join("principal");
+        std::fs::create_dir_all(&profile).unwrap();
+        std::fs::write(root.join("settings.toml"), "autostart = false\n").unwrap();
+        let old = "name = \"Mío\"\n[audio]\nothers = false\n[storage]\nfolder = \"D:/Clips\"\n";
+        std::fs::write(profile.join("profile.toml"), old).unwrap();
+        let mut b = Bench { brain: Brain::new(Paths::under(&root), "es-ES".into()), root };
+        assert!(b.brain.take().contains(&Effect::Upgraded));
+        assert!(b.brain.settings.news && b.brain.settings.came_from == "0.2.0");
+        let mine = b.brain.profile();
+        assert_eq!(mine.storage.folder.as_deref(), Some(Path::new("D:/Clips")));
+        assert!(mine.audio.others);
+        let kept = b.root.join("backups/0.2.0/profiles/principal/profile.toml");
+        assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
+        assert!(
+            !Brain::new(b.brain.paths.clone(), String::new()).take().contains(&Effect::Upgraded)
+        );
+    }
+
+    #[test]
     fn guardar_pausar_y_grabar() {
         let mut b = Bench::new("acciones");
         let effects = b.send(Input::Do(Action::Save));
@@ -1119,6 +1295,7 @@ mod tests {
             seconds: 30.0,
             bytes: 1,
             recording: false,
+            shot: false,
             copy: Some("a (con controles).mp4".into()),
         };
         let effects = b.send(Input::FromRecorder(Report::Saved(Box::new(clip))));

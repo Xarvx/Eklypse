@@ -12,6 +12,7 @@ mod outputs;
 mod scout;
 mod screen;
 mod session;
+mod shot;
 mod stream;
 pub mod text;
 mod window;
@@ -33,6 +34,7 @@ use windows::Win32::UI::HiDpi::{
 pub use apps::{Program, Sound, programs};
 pub use encoder::encoders;
 pub use hands::Pads;
+pub use shot::shoot;
 pub use stream::{Device, Ear, microphones};
 
 /// El teclado, el ratón y el mando, como saldrían en un vídeo de ese tamaño.

@@ -140,7 +140,15 @@ pub fn clip(
         out.write_all(shot.read(packet, &mut scratch)?)
     })?;
     let (path, bytes) = draft.publish(out)?;
-    Ok(SavedClip { path, game: job.game.clone(), seconds, bytes, recording: false, copy: None })
+    Ok(SavedClip {
+        path,
+        game: job.game.clone(),
+        seconds,
+        bytes,
+        recording: false,
+        shot: false,
+        copy: None,
+    })
 }
 
 /// Archivo a medio escribir. Lleva otro nombre hasta que está completo, así que
@@ -186,7 +194,7 @@ fn tags(job: &Job, when: DateTime<Local>, wave: Vec<u8>, controls: bool) -> Tags
     Tags {
         title: job.game.clone(),
         tool: concat!("Eklypse ", env!("CARGO_PKG_VERSION")).into(),
-        date: when.format("%Y-%m-%dT%H:%M:%S").to_string(),
+        date: when.format(clip::DATE).to_string(),
         game: job.game.clone(),
         game_id: job.game_id.clone(),
         wave,
@@ -249,7 +257,7 @@ impl Recording {
         let writer = thread::Builder::new().name("grabación".into()).spawn(move || {
             let (out, seconds) = write_pieces(out, &inbox, fps, count, &tags)?;
             let (path, bytes) = draft.publish(out)?;
-            Ok(SavedClip { path, game, seconds, bytes, recording: true, copy: None })
+            Ok(SavedClip { path, game, seconds, bytes, recording: true, shot: false, copy: None })
         })?;
         Ok(Self { started: now, format, pieces, writer })
     }

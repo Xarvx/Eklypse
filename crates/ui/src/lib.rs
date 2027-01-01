@@ -10,12 +10,15 @@ mod icons;
 mod pages;
 mod player;
 mod preview;
+mod ribbon;
+pub mod setup;
 mod shelf;
 mod skin;
 mod sounds;
 mod strip;
 mod sys;
 mod transit;
+mod update;
 mod widgets;
 
 use std::io::{BufReader, stdin, stdout};
@@ -56,6 +59,12 @@ pub struct Demo {
     pub look: Option<String>,
 }
 
+impl Demo {
+    fn hidden(&self) -> bool {
+        self.shot.is_some() || self.film.is_some()
+    }
+}
+
 /// Los dos extremos de la conversación con el proceso central.
 pub(crate) struct Link {
     pub inbox: Receiver<Event>,
@@ -90,21 +99,40 @@ impl Link {
     }
 }
 
-pub fn run(options: Options) -> Result<(), String> {
+/// Una ventana sin marco y con nuestro icono.
+fn viewport(size: (f32, f32), demo: Option<&Demo>) -> ViewportBuilder {
     let icon = IconData { rgba: mark(64, Mark::default()).to_rgba(), width: 64, height: 64 };
-    let size = options.demo.as_ref().and_then(|d| d.size).unwrap_or((1120.0, 740.0));
-    let mut viewport = ViewportBuilder::default()
+    let viewport = ViewportBuilder::default()
         .with_title("Eklypse")
         .with_app_id("eklypse")
         .with_icon(icon)
         .with_decorations(false)
-        .with_inner_size(vec2(size.0, size.1))
-        .with_min_inner_size(vec2(900.0, 600.0));
+        .with_inner_size(vec2(size.0, size.1));
     // Las capturas se hacen fuera de la pantalla, sin molestar a nadie.
-    let hidden = options.demo.as_ref().is_some_and(|d| d.shot.is_some() || d.film.is_some());
-    if hidden {
-        viewport = viewport.with_position([-9000.0, 0.0]).with_active(false).with_taskbar(false);
+    if demo.is_some_and(Demo::hidden) {
+        viewport.with_position([-9000.0, 0.0]).with_active(false).with_taskbar(false)
+    } else {
+        viewport
     }
+}
+
+/// Sombra y letra, lo primero al crear cualquier ventana.
+fn dress(cc: &eframe::CreationContext) {
+    #[cfg(windows)]
+    if let Some(window) = cc.winit_window() {
+        use winit::platform::windows::WindowExtWindows;
+        window.set_undecorated_shadow(true);
+    }
+    skin::install_fonts(&cc.egui_ctx);
+}
+
+pub fn run(options: Options) -> Result<(), String> {
+    if let Some(demo) = options.demo.as_ref().filter(|d| d.page.starts_with("setup")) {
+        return setup::run(demo::setup(demo));
+    }
+    let size = options.demo.as_ref().and_then(|d| d.size).unwrap_or((1120.0, 740.0));
+    let viewport = viewport(size, options.demo.as_ref()).with_min_inner_size(vec2(900.0, 600.0));
+    let hidden = options.demo.as_ref().is_some_and(Demo::hidden);
     let native = eframe::NativeOptions {
         viewport,
         centered: !hidden,
@@ -115,12 +143,7 @@ pub fn run(options: Options) -> Result<(), String> {
         "Eklypse",
         native,
         Box::new(|cc| {
-            #[cfg(windows)]
-            if let Some(window) = cc.winit_window() {
-                use winit::platform::windows::WindowExtWindows;
-                window.set_undecorated_shadow(true);
-            }
-            skin::install_fonts(&cc.egui_ctx);
+            dress(cc);
             let link = match &options.demo {
                 Some(demo) => demo::link(&cc.egui_ctx, demo),
                 None => Link::pipe(&cc.egui_ctx),

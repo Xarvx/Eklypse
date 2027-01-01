@@ -16,7 +16,7 @@ use eklypse_core::profile;
 use super::Runtime;
 use super::apps::{Processes, Sound};
 use super::call::Call;
-use super::outputs::{FAINT, Outputs, Session};
+use super::outputs::{self, FAINT, Outputs, Session};
 use super::stream::{Input, Peak, Stream};
 
 /// Cada cuánto se mira si los programas elegidos se han abierto o cerrado.
@@ -39,11 +39,14 @@ pub struct Wanted {
     pub off: Vec<String>,
     /// El juego se escucha por su lado.
     pub game: bool,
+    /// Ya se oye entero lo que sale por los altavoces predeterminados. Falta lo que
+    /// salga por otros, como una llamada por unos cascos aparte.
+    pub whole: bool,
 }
 
 impl Wanted {
     fn is_empty(&self) -> bool {
-        self.apps.is_empty() && !self.others
+        self.apps.is_empty() && !self.others && !self.whole
     }
 
     fn has(&self, voice: &profile::Voice) -> bool {
@@ -67,6 +70,8 @@ pub enum Ask {
     Rest,
     /// El flujo de este proceso se ha roto.
     Lost(u32),
+    /// El de estos altavoces.
+    LostOutput(String),
     /// Se ha roto el de la llamada.
     Cut,
 }
@@ -77,6 +82,10 @@ pub enum Find {
     App(profile::Voice, u32, Stream),
     /// Ese proceso ya no hay que escucharlo.
     Gone(u32),
+    /// Por estos otros altavoces también suena algo.
+    Output(String, Stream),
+    /// Y por estos ya no.
+    Quiet(String),
     /// Ese programa está en una llamada. Por los mismos altavoces suenan también esos
     /// procesos, que se escuchan aparte.
     Call(profile::Voice, Vec<u32>, Box<Call>),
@@ -130,6 +139,8 @@ struct Scout {
     game: u32,
     wanted: Wanted,
     apps: Vec<App>,
+    /// Los otros altavoces que se escuchan.
+    beside: Vec<Arc<str>>,
     /// Se han cerrado los flujos durante una pausa.
     resting: bool,
     outputs: Option<Outputs>,
@@ -160,6 +171,7 @@ pub fn run(
         game,
         wanted: Wanted::default(),
         apps: Vec::new(),
+        beside: Vec::new(),
         resting: false,
         outputs: None,
         bell,
@@ -172,7 +184,9 @@ pub fn run(
         let ask = if scout.wanted.is_empty() {
             asks.recv().map_err(|_| RecvTimeoutError::Disconnected)
         } else {
-            let next = scout.look.min(scout.check);
+            // Con todo entero no hay nada que comprobar.
+            let whole = scout.wanted.whole;
+            let next = if whole { scout.look } else { scout.look.min(scout.check) };
             asks.recv_timeout(next.saturating_duration_since(Instant::now()))
         };
         match ask {
@@ -205,6 +219,7 @@ impl Scout {
                 }
             }
             Ask::Lost(pid) => self.apps.retain(|app| app.pid != pid),
+            Ask::LostOutput(id) => self.beside.retain(|other| **other != *id),
             Ask::Cut => {
                 self.forget();
                 self.look = Instant::now();
@@ -216,6 +231,9 @@ impl Scout {
             Ask::Apps(wanted) => {
                 self.apps.retain(|app| wanted.has(&app.voice));
                 self.talk = self.talk.take().filter(|talk| wanted.has(&talk.voice));
+                if !wanted.whole {
+                    self.beside.clear();
+                }
                 self.wanted = wanted;
                 self.look = Instant::now();
                 // Lo normal es que sigan siendo los mismos: buscarlos antes de abrirlos
@@ -273,7 +291,7 @@ impl Scout {
         {
             log::debug!("no se pudieron buscar los programas: {e:#}");
         }
-        if now >= self.check {
+        if now >= self.check && !self.wanted.whole {
             self.check = now + if self.listen() { CHECK } else { CALM };
         }
     }
@@ -281,7 +299,6 @@ impl Scout {
     /// Busca los programas elegidos y quién suena. `news` si hay alguien nuevo.
     fn search(&mut self, news: bool) -> Result<()> {
         self.look = Instant::now() + LOOK;
-        let table = Processes::now()?;
         let mut outputs = match self.outputs.take() {
             Some(outputs) => outputs,
             None => Outputs::new(self.bell.clone())?,
@@ -293,7 +310,12 @@ impl Scout {
             };
             self.voices = outputs.sessions().into_iter().map(voice).collect();
         }
+        let main = outputs.main();
         self.outputs = Some(outputs);
+        if self.wanted.whole {
+            return self.look_beside(main.as_deref().unwrap_or_default());
+        }
+        let table = Processes::now()?;
         let found = self.targets(&table);
         let same = |app: &App, (voice, pid): &(profile::Voice, u32)| {
             app.pid == *pid && app.voice == *voice
@@ -330,6 +352,42 @@ impl Scout {
             voice.stranger = voice.owner.is_none() && alone;
         }
         self.look_around();
+        Ok(())
+    }
+
+    /// Busca quién suena por otros altavoces que no sean los predeterminados.
+    fn look_beside(&mut self, main: &str) -> Result<()> {
+        let apart = |v: &&Voice| *v.session.output != *main && v.session.sound() > Sound::Never;
+        let apart: Vec<&Session> = self.voices.iter().filter(apart).map(|v| &v.session).collect();
+        let mut found = Vec::new();
+        // Lo normal es que no haya nadie, y mirar todos los procesos cuesta más.
+        if !apart.is_empty() {
+            let table = Processes::now()?;
+            let me = table.program(std::process::id());
+            let named = apart.iter().filter_map(|s| {
+                let exe = table.program(s.pid).filter(|exe| Some(exe) != me.as_ref())?;
+                Some((s.output.clone(), exe))
+            });
+            found = outputs::beside(main, &named.collect::<Vec<_>>());
+        }
+        let (stay, gone) =
+            std::mem::take(&mut self.beside).into_iter().partition(|id| found.contains(id));
+        self.beside = stay;
+        let gone: Vec<Arc<str>> = gone;
+        gone.iter().for_each(|id| self.tell(Find::Quiet(id.to_string())));
+        for id in found {
+            if self.beside.contains(&id) {
+                continue;
+            }
+            match Stream::open(&Input::Output(id.to_string())) {
+                Ok(stream) => {
+                    log::info!("también se oyen otros altavoces");
+                    self.tell(Find::Output(id.to_string(), stream));
+                    self.beside.push(id);
+                }
+                Err(e) => log::debug!("esos altavoces no se dejan escuchar: {e:#}"),
+            }
+        }
         Ok(())
     }
 

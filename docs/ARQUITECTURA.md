@@ -21,8 +21,9 @@ Para Linux hay que escribir otra carpeta como `win/` en `recorder`, `games` y `a
 - **Grabador** (`--recorder`). Existe mientras hay un juego. Al cerrarlo, toda su memoria vuelve al sistema, incluida la de los controladores de vídeo.
 - **Ventana** (`--ui`). Existe mientras está abierta.
 - **Biblioteca** (`--library`). Busca juegos o prepara una carátula, y termina.
+- **Captura de pantalla** (`--shot`). Hace una y termina.
 
-Se hablan en JSON por líneas a través de la entrada y salida estándar (`core::protocol`). Solo el central escribe la configuración. Si un hijo falla, el central sigue.
+Se hablan en JSON por líneas a través de la entrada y salida estándar (`core::protocol`). Solo el central escribe la configuración, y solo la ventana, las carpetas y títulos de los clips. Si un hijo falla, el central sigue.
 
 Las decisiones del central están en `app/src/brain.rs` y no llaman al sistema: entran hechos y salen encargos. Por eso se pueden probar sin abrir una ventana.
 
@@ -60,7 +61,7 @@ Con el clip doble, cada imagen se convierte y se comprime dos veces, una con los
 
 ### Qué se escucha de cada programa
 
-Si todo está encendido y al mismo volumen basta con escuchar los altavoces. En cuanto algo se aparta de los demás, se escucha uno por uno cada programa que suene, menos los apagados.
+Si todo está encendido y al mismo volumen, que es como viene de fábrica, basta con escuchar los altavoces. Los predeterminados y cualquier otro por el que suene algo: mucha gente oye las llamadas por unos cascos y el juego por otros. Se dejan fuera los que usa un mezclador virtual para repetir lo que ya se oye, que darían eco. En cuanto algo se aparta de los demás, se escucha uno por uno cada programa que suene, menos los apagados.
 
 Muchos se reparten en varios procesos y el que suena no es el que se ve. Windows deja escuchar un proceso con todo lo que cuelga de él, así que se busca el que está arriba del todo. Si ese programa ha abierto el juego, como hacen las tiendas, se escuchan solo sus procesos que suenan: con él entero, el juego se oiría dos veces.
 
@@ -103,7 +104,17 @@ Una ventana pintada por software que no recibe clics ni foco. `SetWindowDisplayA
 
 En `%APPDATA%\Eklypse`: `settings.toml` y una carpeta por perfil con `profile.toml` y su imagen. Exportar un perfil es copiar su carpeta. Las carátulas y miniaturas van a `%LOCALAPPDATA%\Eklypse` y se pueden borrar. Si junto al ejecutable hay una carpeta `eklypse-data`, todo se guarda en ella y Eklypse es portátil. La variable `EKLYPSE_HOME` elige cualquier otra.
 
-Los archivos se pueden editar a mano, así que cada valor se lleva a un rango válido al leerlo.
+Los archivos se pueden editar a mano, así que cada valor se lleva a un rango válido al leerlo. Se escriben en otro archivo que luego ocupa el sitio del bueno, y se conserva el anterior: si uno aparece roto, se lee ese.
+
+Las carpetas, los títulos y los favoritos están en `library.json`. Una carpeta de Eklypse no mueve nada en el disco y un título no cambia el nombre del archivo, así que un clip antiguo y uno de hoy son iguales para el programa.
+
+Al abrir una versión distinta se copia antes la configuración a `backups\<versión>`.
+
+## Instalar y actualizar
+
+El instalador es el propio ejecutable con otro nombre. Si se llama `…Setup.exe`, o se abre con `--install`, enseña `ui/src/setup.rs` y `app/src/win/install.rs` hace el trabajo: copia, accesos directos y entrada en las aplicaciones de Windows, todo del usuario. `--uninstall` hace lo contrario. Con `--quiet` ninguno pregunta.
+
+Al abrirse, la ventana consulta en GitHub la última versión publicada. La descarga va a la caché y solo vale si coincide con la huella SHA-256 que da GitHub. Entonces el central cierra lo que esté en marcha, aparta su propio ejecutable, que Windows deja mover pero no borrar, pone el nuevo y lo abre. Si algo falla, el de antes sigue en su sitio.
 
 ## Para desarrollar
 

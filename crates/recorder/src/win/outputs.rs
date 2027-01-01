@@ -66,6 +66,35 @@ fn enumerator() -> Result<IMMDeviceEnumerator> {
     Ok(unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)? })
 }
 
+/// Programas que recogen lo que suena en unos altavoces y lo repiten por otros.
+/// Oírlos también en los segundos daría eco.
+const REPEATERS: [&str; 10] = [
+    "audiodg.exe",
+    "audiorelay.exe",
+    "audiorepeater.exe",
+    "cablein_asio_bridge.exe",
+    "nvidia broadcast.exe",
+    "steelseriessonar.exe",
+    "steelseriesggclient.exe",
+    "voicemeeter",
+    "wavelink",
+    "elgato wave link",
+];
+
+/// Por qué altavoces, además de los predeterminados, suena algo que hay que oír. Cada
+/// sesión es unos altavoces y el programa que los usa.
+pub fn beside(main: &str, sessions: &[(Arc<str>, String)]) -> Vec<Arc<str>> {
+    let repeats = |exe: &str| REPEATERS.iter().any(|name| exe.starts_with(name));
+    let mut out: Vec<Arc<str>> = Vec::new();
+    for (output, _) in sessions.iter().filter(|(output, _)| **output != *main) {
+        let echo = sessions.iter().any(|(other, exe)| other == output && repeats(exe));
+        if !echo && !out.contains(output) {
+            out.push(output.clone());
+        }
+    }
+    out
+}
+
 /// Los altavoces encendidos.
 fn active(all: &IMMDeviceEnumerator) -> Result<Vec<(Arc<str>, IMMDevice)>> {
     // SAFETY: llamadas COM corrientes; los identificadores se copian y se liberan.
@@ -170,11 +199,48 @@ impl Outputs {
         Ok(changed)
     }
 
+    /// Los predeterminados, si hay alguno.
+    pub fn main(&self) -> Option<Arc<str>> {
+        // SAFETY: llamadas COM corrientes; el identificador se copia y se libera.
+        unsafe {
+            let device = self.all.GetDefaultAudioEndpoint(eRender, eConsole).ok()?;
+            Some(take_string(device.GetId().ok()?).into())
+        }
+    }
+
     pub fn sessions(&self) -> Vec<Session> {
         let mut out = Vec::new();
         for output in &self.list {
             let _ = list(&output.manager, &output.id, &mut out);
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(list: &[(&str, &str)]) -> Vec<String> {
+        let list: Vec<_> = list.iter().map(|(o, exe)| ((*o).into(), (*exe).into())).collect();
+        beside("cascos", &list).iter().map(|o| o.to_string()).collect()
+    }
+
+    #[test]
+    fn la_llamada_suena_por_otros_altavoces() {
+        assert!(found(&[("cascos", "juego.exe"), ("cascos", "discord.exe")]).is_empty());
+        let two = [("cascos", "juego.exe"), ("usb", "discord.exe"), ("usb", "musica.exe")];
+        assert_eq!(found(&two), ["usb"]);
+    }
+
+    #[test]
+    fn un_mezclador_virtual_no_hace_eco() {
+        let list = [
+            ("cascos", "juego.exe"),
+            ("virtual", "discord.exe"),
+            ("reales", "voicemeeterpro.exe"),
+            ("reales", "musica.exe"),
+        ];
+        assert_eq!(found(&list), ["virtual"]);
     }
 }

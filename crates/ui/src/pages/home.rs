@@ -141,7 +141,7 @@ pub fn show(app: &mut App, ui: &mut Ui) {
     for (i, clip) in recent.iter().enumerate() {
         let x = area.left() + (wide + gap) * i as f32;
         let rect = Rect::from_min_size(pos2(x, top), vec2(wide, tall));
-        let done = card(app, &mut lower, rect, clip);
+        let done = card(app, &mut lower, rect, clip, false);
         clips::act(app, ui.ctx(), clip, done);
         if i == 0
             && let Some((trip, rays, width)) = &app.home.flight

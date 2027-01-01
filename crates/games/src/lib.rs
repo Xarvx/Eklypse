@@ -22,11 +22,24 @@ pub use stores::scan;
 #[cfg(windows)]
 pub use win::desk::wallpaper;
 #[cfg(windows)]
+pub use win::http::{download, sha256};
+#[cfg(windows)]
 pub use win::process::{foreground, sighting};
 
 /// Fuera de Windows aún no se sabe cuál es.
 #[cfg(not(windows))]
 pub fn wallpaper() -> Option<std::path::PathBuf> {
+    None
+}
+
+/// Fuera de Windows las versiones nuevas las pone el sistema.
+#[cfg(not(windows))]
+pub fn download(_: &str, _: &str, _: usize, _: &mut dyn FnMut(usize)) -> Option<Vec<u8>> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn sha256(_: &[u8]) -> Option<[u8; 32]> {
     None
 }
 

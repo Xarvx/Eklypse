@@ -16,10 +16,13 @@ use crate::theme::Base;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Profile {
+    /// Con qué forma se guardó: ver [`Profile::parse`].
+    pub format: u32,
     pub id: String,
     pub name: String,
     pub emblem: Emblem,
     pub capture: Capture,
+    pub shots: Shots,
     pub audio: Audio,
     pub controls: Controls,
     pub look: Look,
@@ -32,10 +35,12 @@ pub struct Profile {
 impl Default for Profile {
     fn default() -> Self {
         Self {
+            format: Self::FORMAT,
             id: "principal".into(),
             name: T::ProfileMain.s().into(),
             emblem: Emblem::default(),
             capture: Capture::default(),
+            shots: Shots::default(),
             audio: Audio::default(),
             controls: Controls::default(),
             look: Look::default(),
@@ -48,13 +53,25 @@ impl Default for Profile {
 }
 
 impl Profile {
-    /// Lee un perfil. Los de la versión 0.1 se ponen al día.
+    /// Las versiones 0.1 y 0.2 no lo apuntaban.
+    const FORMAT: u32 = 3;
+
+    /// Lee un perfil. Los de versiones anteriores se ponen al día.
     pub fn parse(text: &str) -> Result<Self, toml::de::Error> {
         let mut saved: toml::Table = toml::from_str(text)?;
+        let old = !saved.contains_key("format");
         if let Some(audio) = saved.get_mut("audio").and_then(toml::Value::as_table_mut) {
             Audio::modernize(audio);
+            if old {
+                Audio::open_up(audio);
+            }
         }
-        saved.try_into()
+        if old && let Some(keys) = saved.get_mut("hotkeys").and_then(toml::Value::as_table_mut) {
+            Hotkeys::make_room(keys);
+        }
+        let mut profile: Self = saved.try_into()?;
+        profile.format = Self::FORMAT;
+        Ok(profile)
     }
 
     /// Deja cada valor dentro de lo que el programa soporta. Los TOML se pueden
@@ -297,6 +314,14 @@ pub enum Buffer {
     Disk,
 }
 
+/// Las capturas de pantalla.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Shots {
+    /// También cuando no hay ningún juego delante: entonces sale la pantalla entera.
+    pub anywhere: bool,
+}
+
 /// Lo que se oye en los clips. Cada cosa tiene su interruptor, y lo que se apaga no
 /// se oye aunque suene.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -323,7 +348,8 @@ impl Default for Audio {
         Self {
             game: true,
             game_volume: 1.0,
-            others: false,
+            // Quien no toca nada espera oír también sus llamadas.
+            others: true,
             others_volume: 1.0,
             mic: true,
             mic_device: String::new(),
@@ -405,6 +431,16 @@ impl Audio {
         for app in apps.into_iter().flatten().filter_map(toml::Value::as_table_mut) {
             app.insert("on".into(), true.into());
             app.insert("volume".into(), volume.clone());
+        }
+    }
+
+    /// Hasta la 0.2, de los demás programas solo se oía lo que se eligiera, y mucha gente
+    /// descubría tarde que sus llamadas no estaban. A quien no eligió nada se le enciende
+    /// todo; a quien sí, se le respeta.
+    fn open_up(saved: &mut toml::Table) {
+        let apps = saved.get("apps").and_then(toml::Value::as_array);
+        if apps.is_none_or(Vec::is_empty) {
+            saved.insert("others".into(), true.into());
         }
     }
 
@@ -560,7 +596,9 @@ pub enum Board {
 #[serde(default)]
 pub struct Look {
     pub color: ColorSource,
-    /// Colores para el modo fijo.
+    /// Qué colores se ponen cuando no hay carátula de la que sacarlos.
+    pub spare: Spare,
+    /// Colores propios, para el modo fijo y para cuando no hay carátula.
     pub ground: Rgb,
     pub accent: Rgb,
     pub base: Base,
@@ -574,6 +612,7 @@ impl Default for Look {
     fn default() -> Self {
         Self {
             color: ColorSource::Cover,
+            spare: Spare::Eclipse,
             ground: CoverColors::TOTALITY.ground,
             accent: CoverColors::TOTALITY.accent,
             base: Base::Dusk,
@@ -584,18 +623,45 @@ impl Default for Look {
 }
 
 impl Look {
-    /// Colores que tocan ahora mismo, según el modo y el juego en curso.
-    pub fn colors(&self, game: Option<CoverColors>, system: Option<Rgb>) -> CoverColors {
+    /// Colores que tocan ahora mismo, según el modo y el juego en curso. `last` son los de
+    /// la última carátula que se vio.
+    pub fn colors(
+        &self,
+        game: Option<CoverColors>,
+        last: Option<CoverColors>,
+        system: Option<Rgb>,
+    ) -> CoverColors {
         match self.color {
-            ColorSource::Cover => game.unwrap_or(CoverColors::TOTALITY),
+            ColorSource::Cover => game.unwrap_or_else(|| match self.spare {
+                Spare::Eclipse => CoverColors::TOTALITY,
+                Spare::Own => self.own(),
+                Spare::Last => last.unwrap_or(CoverColors::TOTALITY),
+            }),
             ColorSource::System => system.map_or(CoverColors::TOTALITY, CoverColors::from_single),
-            ColorSource::Fixed => CoverColors {
-                ground: self.ground,
-                accent: self.accent,
-                second: self.accent.mix(Rgb::WHITE, 0.6),
-            },
+            ColorSource::Fixed => self.own(),
         }
     }
+
+    fn own(&self) -> CoverColors {
+        CoverColors {
+            ground: self.ground,
+            accent: self.accent,
+            second: self.accent.mix(Rgb::WHITE, 0.6),
+        }
+    }
+}
+
+/// Los colores cuando no hay carátula.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Spare {
+    /// Los de Eklypse.
+    #[default]
+    Eclipse,
+    /// Los elegidos por el usuario.
+    Own,
+    /// Se quedan los de la última carátula que se haya visto.
+    Last,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -666,10 +732,37 @@ impl Motion {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Hotkeys {
+    #[serde(with = "maybe")]
     pub save: Option<Hotkey>,
+    #[serde(with = "maybe")]
     pub pause: Option<Hotkey>,
+    #[serde(with = "maybe")]
     pub record: Option<Hotkey>,
+    #[serde(with = "maybe")]
     pub open: Option<Hotkey>,
+    /// Captura de pantalla.
+    #[serde(with = "maybe")]
+    pub shot: Option<Hotkey>,
+}
+
+/// Un atajo quitado se guarda como texto vacío. TOML no sabe decir «ninguno», y si
+/// faltara se volvería a poner el de siempre.
+mod maybe {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::hotkey::Hotkey;
+
+    pub fn serialize<S: Serializer>(key: &Option<Hotkey>, out: S) -> Result<S::Ok, S::Error> {
+        match key {
+            Some(key) => out.collect_str(key),
+            None => out.serialize_str(""),
+        }
+    }
+
+    /// Uno que no se entienda no estropea el resto del perfil.
+    pub fn deserialize<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Hotkey>, D::Error> {
+        Ok(Option::<String>::deserialize(input)?.and_then(|text| text.parse().ok()))
+    }
 }
 
 impl Default for Hotkeys {
@@ -679,17 +772,30 @@ impl Default for Hotkeys {
             pause: None,
             record: Hotkey::new(false, true, false, "F7"),
             open: None,
+            shot: Hotkey::new(false, true, false, "F6"),
         }
     }
 }
 
 impl Hotkeys {
-    pub fn all(&self) -> [Option<Hotkey>; 4] {
-        [self.save, self.pause, self.record, self.open]
+    pub fn all(&self) -> [Option<Hotkey>; 5] {
+        [self.save, self.pause, self.record, self.open, self.shot]
+    }
+
+    /// El atajo de las capturas es nuevo: si alguien ya usaba esas teclas para otra cosa,
+    /// se queda sin ninguno.
+    fn make_room(saved: &mut toml::Table) {
+        let new = Self::default().shot;
+        let taken = saved.values().filter_map(|v| v.as_str()?.parse::<Hotkey>().ok());
+        if taken.into_iter().any(|key| Some(key) == new) {
+            saved.insert("shot".into(), "".into());
+        }
     }
 
     fn drop_unsafe(&mut self) {
-        for slot in [&mut self.save, &mut self.pause, &mut self.record, &mut self.open] {
+        let all =
+            [&mut self.save, &mut self.pause, &mut self.record, &mut self.open, &mut self.shot];
+        for slot in all {
             if slot.is_some_and(|h| !h.is_safe()) {
                 *slot = None;
             }
@@ -800,6 +906,7 @@ mod tests {
         let names: Vec<_> = audio.apps.iter().map(|a| (&*a.exe, &*a.name)).collect();
         assert_eq!(names, [("llamadas.exe", "Llamadas"), ("musica.exe", "musica")]);
         let calls = Voice::App("llamadas.exe".into());
+        audio.others = false;
         assert_eq!(audio.voices(), [Voice::Game, Voice::Mic, calls.clone()]);
         audio.game = false;
         assert_eq!(audio.voices(), [Voice::Mic, calls.clone()]);
@@ -852,8 +959,47 @@ mod tests {
     }
 
     #[test]
+    fn a_quien_no_eligio_nada_se_le_oye_todo() {
+        let read = |text: &str| Profile::parse(text).unwrap();
+        let old = read("[audio]\ngame = true\nothers = false\nmic = false\napps = []\n");
+        assert!(old.audio.others && !old.audio.mic);
+        let chosen = read("[audio]\nothers = false\n[[audio.apps]]\nexe = \"a.exe\"\non = true\n");
+        assert!(!chosen.audio.others, "este sí eligió");
+        // Lo que se cambie a partir de ahora ya no se toca.
+        let mut new = old;
+        new.audio.others = false;
+        assert_eq!(read(&toml::to_string_pretty(&new).unwrap()), new);
+    }
+
+    #[test]
+    fn los_atajos_quitados_siguen_quitados() {
+        let mut profile = Profile::default();
+        (profile.hotkeys.save, profile.hotkeys.shot) = (None, None);
+        let text = toml::to_string_pretty(&profile).unwrap();
+        assert_eq!(Profile::parse(&text).unwrap().hotkeys, profile.hotkeys);
+        // El nuevo no le quita las teclas a nadie.
+        let old = Profile::parse("[hotkeys]\nsave = \"Alt+F6\"\n").unwrap();
+        assert_eq!((old.hotkeys.save, old.hotkeys.shot), ("Alt+F6".parse().ok(), None));
+        let old = Profile::parse("[hotkeys]\nsave = \"Alt+F8\"\n").unwrap();
+        assert_eq!(old.hotkeys.shot, Hotkeys::default().shot);
+    }
+
+    #[test]
+    fn colores_sin_caratula() {
+        let blue = CoverColors::from_single(Rgb(20, 80, 200));
+        let mut look = Look { accent: Rgb(255, 0, 0), ..Look::default() };
+        assert_eq!(look.colors(None, Some(blue), None), CoverColors::TOTALITY);
+        look.spare = Spare::Last;
+        assert_eq!(look.colors(None, Some(blue), None), blue);
+        assert_eq!(look.colors(None, None, None), CoverColors::TOTALITY);
+        look.spare = Spare::Own;
+        assert_eq!(look.colors(None, Some(blue), None).accent, Rgb(255, 0, 0));
+        assert_eq!(look.colors(Some(blue), None, None), blue, "la carátula manda");
+    }
+
+    #[test]
     fn los_perfiles_de_la_version_anterior_suenan_igual() {
-        let read = |text: &str| Profile::parse(text).unwrap().audio;
+        let read = |text: &str| Profile::parse(&format!("format = 2\n{text}")).unwrap().audio;
         assert_eq!(read("[audio]\nmic = false\n"), Audio { mic: false, ..Audio::default() });
         assert_eq!(read("[audio]\ngame = \"game\"\n"), Audio::default());
         assert!(!read("[audio]\ngame = \"off\"\n").game);
@@ -873,7 +1019,7 @@ mod tests {
     #[test]
     fn pistas_de_sonido() {
         let app = |i: usize| AppSound::new(&format!("{i}.exe"), "");
-        let mut audio = Audio { mic: false, ..Audio::default() };
+        let mut audio = Audio { mic: false, others: false, ..Audio::default() };
         assert_eq!((audio.tracks(), audio.total_kbps()), (1, 160));
         audio.separate = true;
         assert_eq!(audio.tracks(), 1, "una sola cosa no hace falta separarla");
@@ -883,7 +1029,7 @@ mod tests {
         assert_eq!(audio.tracks(), Audio::MAX_TRACKS);
         audio.separate = false;
         assert_eq!(audio.tracks(), 1);
-        audio = Audio { game: false, mic: false, ..Audio::default() };
+        audio = Audio { game: false, mic: false, others: false, ..Audio::default() };
         assert_eq!((audio.tracks(), audio.total_kbps()), (0, 0));
     }
 

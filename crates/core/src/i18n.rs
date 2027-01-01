@@ -222,8 +222,10 @@ texts! {
     ClipsCountOne = "{} clip, {}", "{} clip, {}";
     ClipsEmpty = "Aún no hay clips", "No clips yet";
     ClipsNoMatch = "Ningún clip coincide", "No clips match";
-    ClipsNoMatchHint = "Prueba con otro juego o mira todos", "Try another game or see them all";
+    ClipsNoMatchHint = "Prueba a quitar algún filtro", "Try removing a filter";
+    ClipOpen = "Abrir", "Open";
     ClipStar = "Favorito", "Favorite";
+    ClipUnstar = "Quitar de favoritos", "Remove from favorites";
     ClipCopy = "Copiar para pegarlo en un chat", "Copy to paste in a chat";
     ClipReveal = "Ver en la carpeta", "Show in folder";
     ClipTrash = "Mover a la papelera", "Move to recycle bin";
@@ -542,6 +544,178 @@ texts! {
     UseFolders = "Carpetas del sistema", "System folders";
     UseErrors = "Registro y errores", "Log and errors";
     UseIcon = "Icono del programa", "Program icon";
+
+    // Capturas de pantalla.
+    ShotTake = "Hacer una captura de pantalla", "Take a screenshot";
+    ShotSaved = "Captura de pantalla guardada", "Screenshot saved";
+    ShotHint = "Guarda una imagen del juego, sin lo que haya alrededor",
+        "Saves a picture of the game, without what's around it";
+    ShotAnywhere = "Hacer capturas de pantalla siempre", "Take screenshots anywhere";
+    ShotAnywhereHint =
+        "Sin un juego delante sale la pantalla entera. Apagado, el atajo solo funciona en los juegos",
+        "Without a game in front it takes the whole screen. When off, the shortcut only works in games";
+    ProblemShot = "No hay ningún juego delante", "There's no game in front";
+    ProblemShotHint = "En Ajustes, Atajos, puedes permitir capturas de cualquier cosa",
+        "In Settings, Shortcuts, you can allow screenshots of anything";
+
+    // Organizar los clips.
+    ClipsSearch = "Buscar por título, juego o carpeta", "Search by title, game or folder";
+    ClipsKindAll = "Clips y capturas", "Clips and screenshots";
+    ClipsKindVideo = "Solo clips", "Only clips";
+    ClipsKindShot = "Solo capturas", "Only screenshots";
+    ClipsAnyDate = "Cualquier fecha", "Any date";
+    ClipsToday = "De hoy", "Today";
+    ClipsWeek = "Últimos 7 días", "Last 7 days";
+    ClipsMonth = "Últimos 30 días", "Last 30 days";
+    ClipsYear = "Este año", "This year";
+    SortRecent = "Más recientes", "Newest first";
+    SortOldest = "Más antiguos", "Oldest first";
+    SortLongest = "Más largos", "Longest first";
+    SortHeaviest = "Los que más ocupan", "Largest first";
+    SortTitle = "Por título", "By title";
+    ClipsClear = "Quitar filtros", "Clear filters";
+    ClipsFolderEmpty = "Esta carpeta está vacía", "This folder is empty";
+    ClipsFolderEmptyHint = "Arrastra clips hasta su nombre, o elígela en el botón de carpeta de cada uno",
+        "Drag clips onto its name, or pick it from each clip's folder button";
+    ClipsLast = "Ir al último que has visto (Inicio)", "Go to the last one you watched (Home)";
+    ClipLast = "Último visto", "Last watched";
+    FolderNew = "Nueva carpeta", "New folder";
+    FolderName = "Nombre de la carpeta", "Folder name";
+    FolderRename = "Cambiar el nombre", "Rename";
+    FolderRemove = "Quitar la carpeta", "Remove folder";
+    FolderRemoved = "Carpeta quitada", "Folder removed";
+    FolderRemovedHint = "Sus clips siguen en Todos", "Its clips are still in All";
+    FolderNone = "Sin carpeta", "No folder";
+    FolderCreate = "Crear", "Create";
+    ClipMove = "Meter en una carpeta", "Put in a folder";
+    ClipTitle = "Ponle un título", "Give it a title";
+    ClipTitleDo = "Cambiar el título", "Change title";
+    PickedOne = "{} elegido", "{} selected";
+    PickedMany = "{} elegidos", "{} selected";
+    PickedDone = "Listo", "Done";
+    LibraryFailed = "No se pudo guardar el cambio", "Couldn't save the change";
+
+    // El visor.
+    ViewerBefore = "Anterior (Re Pág)", "Previous (Page Up)";
+    ViewerAfter = "Siguiente (Av Pág)", "Next (Page Down)";
+    ViewerFull = "Pantalla completa (F)", "Full screen (F)";
+    ViewerFullExit = "Salir de pantalla completa (Esc)", "Exit full screen (Esc)";
+
+    // Colores sin carátula.
+    LookSpare = "Cuando no haya carátula", "When there's no cover";
+    LookSpareHint = "Por ejemplo, sin ningún juego abierto", "For example, with no game open";
+    LookSpareEclipse = "Los de Eklypse", "Eklypse's";
+    LookSpareOwn = "Los míos", "My own";
+    LookSpareLast = "Los últimos vistos", "Last seen";
+
+    // Carpetas con clips de antes.
+    StoreMore = "¿Tienes clips en otra carpeta?", "Clips in another folder?";
+    StoreMoreHint = "Añádela y saldrán junto a los demás. No se mueve ni se cambia ningún archivo",
+        "Add it and they'll show up with the rest. No file is moved or changed";
+    StoreMoreAdd = "Añadir carpeta", "Add folder";
+    StoreMoreRemove = "Dejar de mirar aquí", "Stop looking here";
+
+    // Actualizaciones.
+    UpdateFound = "Eklypse {} está lista", "Eklypse {} is out";
+    UpdateFoundHint = "Ocupa {}. Tus clips, perfiles y ajustes se quedan como están",
+        "It's a {} download. Your clips, profiles and settings stay as they are";
+    UpdateGet = "Actualizar", "Update";
+    UpdateLater = "Ahora no", "Not now";
+    UpdateGetting = "Descargando Eklypse {}", "Downloading Eklypse {}";
+    UpdateChecking = "Comprobando la descarga", "Checking the download";
+    UpdatePlacing = "Cambiando a la versión nueva", "Switching to the new version";
+    UpdateFailed = "No se pudo actualizar", "Couldn't update";
+    UpdateOffline = "No hay conexión con GitHub. Prueba más tarde",
+        "Can't reach GitHub. Try again later";
+    UpdateBroken = "La descarga ha llegado dañada. Vuelve a intentarlo",
+        "The download arrived damaged. Try again";
+    UpdateBusy = "Hay una grabación en marcha. Termínala antes de actualizar",
+        "A recording is running. Stop it before updating";
+    ProblemUpdate = "No se pudo cambiar de versión", "Couldn't switch versions";
+    ProblemUpdateHint = "Sigues con la de antes. Mira si Eklypse está en una carpeta protegida",
+        "You still have the old one. Check whether Eklypse is in a protected folder";
+    GenUpdates = "Buscar versiones nuevas", "Check for new versions";
+    GenUpdatesHint = "Se pregunta a GitHub al abrir esta ventana. Instalar lo decides tú",
+        "It asks GitHub when this window opens. Installing is up to you";
+    GenUpdateNow = "Buscar ahora", "Check now";
+    GenUpdateNone = "Tienes la última versión, la {}", "You have the latest version, {}";
+
+    // Novedades.
+    NewsTitle = "Novedades de Eklypse {}", "What's new in Eklypse {}";
+    NewsClose = "Entendido", "Got it";
+    NewsShots = "Capturas de pantalla con Alt+F6", "Screenshots with Alt+F6";
+    NewsSound = "Se oye todo lo que suene, también las llamadas, sin configurar nada",
+        "Everything that plays is heard, calls included, with nothing to set up";
+    NewsFolders = "Carpetas, títulos, búsqueda y más filtros para tus clips",
+        "Folders, titles, search and more filters for your clips";
+    NewsViewer = "Pantalla completa, y el clip anterior o el siguiente sin volver al listado",
+        "Full screen, and the previous or next clip without going back to the list";
+    NewsScrub = "Un deslizador para moverte por el clip sin tocar el recorte",
+        "A slider to move through a clip without touching the trim";
+    NewsColor = "Tú eliges los colores cuando no hay carátula", "You choose the colors when there's no cover";
+    NewsUpdates = "Eklypse se instala y se actualiza solo", "Eklypse installs and updates itself";
+
+    // Consejos.
+    TipsOff = "No enseñar más consejos", "Stop showing tips";
+    GenNews = "Novedades de esta versión", "What's new in this version";
+    GenNewsOpen = "Ver", "Show";
+    GenTips = "Consejos", "Tips";
+    GenTipsHint = "Uno cada vez que abres la ventana, arriba", "One each time the window opens, at the top";
+    TipFolder = "¿Faltan clips de antes?", "Missing older clips?";
+    TipFolderText = "Ahora se buscan en {}. Si los guardabas en otro sitio, dime dónde",
+        "They're now read from {}. If you kept them somewhere else, show me where";
+    TipFolderDo = "Elegir carpeta", "Choose folder";
+    TipSound = "Se oye todo lo que suene", "Everything that plays is heard";
+    TipSoundText = "También las llamadas de Discord. En Sonido puedes bajar o apagar cada programa",
+        "Discord calls too. In Sound you can turn each program down or off";
+    TipSoundDo = "Ver el sonido", "See sound";
+    TipShots = "Capturas de pantalla", "Screenshots";
+    TipShotsText = "{} guarda una imagen del juego. Sale en Clips, con lo demás",
+        "{} saves a picture of the game. It shows up in Clips with the rest";
+    TipShotsDo = "Ver los atajos", "See shortcuts";
+    TipFolders = "Ordena tus clips", "Sort your clips";
+    TipFoldersText = "Crea carpetas y arrastra clips hasta ellas. Con Ctrl pulsado eliges varios a la vez",
+        "Create folders and drag clips onto them. Hold Ctrl to pick several at once";
+    TipFoldersDo = "Ver los clips", "See clips";
+    TipViewer = "Del clip al siguiente", "From one clip to the next";
+    TipViewerText = "Con un clip abierto, Av Pág y Re Pág pasan de uno a otro, y F lo pone a pantalla completa",
+        "With a clip open, Page Down and Page Up move between clips, and F makes it full screen";
+    TipViewerDo = "Ver los clips", "See clips";
+    TipDesktop = "No solo juegos", "Not just games";
+    TipDesktopText = "En Inicio, junto a «Se ve», puedes grabar todo el escritorio",
+        "On Home, next to “Picture”, you can record the whole desktop";
+    TipDesktopDo = "Ir a Inicio", "Go to Home";
+    TipColors = "Los colores son tuyos", "The colors are yours";
+    TipColorsText = "Salen de cada carátula, pero puedes fijarlos o elegir los de cuando no hay juego",
+        "They come from each cover, but you can fix them or pick the ones used with no game";
+    TipColorsDo = "Ver el aspecto", "See the look";
+
+    // Instalar.
+    SetupTitle = "Instalar Eklypse", "Install Eklypse";
+    SetupUpdateTitle = "Actualizar Eklypse", "Update Eklypse";
+    SetupWhat = "Guarda los últimos segundos de tu partida sin que el juego lo note",
+        "Keeps the last seconds of your game without the game noticing";
+    SetupKeeps = "Ya lo tienes instalado. Tus clips, perfiles y ajustes se quedan como están",
+        "It's already installed. Your clips, profiles and settings stay as they are";
+    SetupDesktop = "Acceso directo en el escritorio", "Desktop shortcut";
+    SetupStartup = "Arrancar con Windows", "Start with Windows";
+    SetupGo = "Instalar", "Install";
+    SetupGoUpdate = "Actualizar", "Update";
+    SetupPlace = "Se instala solo para ti, en {}", "Installs just for you, in {}";
+    SetupWorking = "Instalando", "Installing";
+    SetupDone = "Eklypse está instalado", "Eklypse is installed";
+    SetupDoneHint = "Búscalo con la tecla Windows cuando quieras", "Find it with the Windows key any time";
+    SetupOpen = "Abrir Eklypse", "Open Eklypse";
+    SetupFailed = "No se pudo instalar", "Couldn't install";
+    SetupRemoveTitle = "Desinstalar Eklypse", "Uninstall Eklypse";
+    SetupRemoveHint = "Tus clips no se tocan", "Your clips aren't touched";
+    SetupRemoveData = "Borrar también perfiles y ajustes", "Delete profiles and settings too";
+    SetupRemove = "Desinstalar", "Uninstall";
+    SetupRemoving = "Quitando Eklypse", "Removing Eklypse";
+    SetupRemoveFailed = "No se pudo desinstalar", "Couldn't uninstall";
+    SetupRemoved = "Eklypse ya no está en este equipo", "Eklypse is no longer on this computer";
+    SetupRemovedHint = "Tus clips siguen en su carpeta", "Your clips are still in their folder";
+    SetupClose = "Cerrar", "Close";
 }
 
 #[cfg(test)]

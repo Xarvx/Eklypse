@@ -7,7 +7,7 @@ use std::thread;
 
 use eklypse_core::game::{Game, Origin};
 use eklypse_core::paths::Paths;
-use eklypse_core::protocol::{Order, receive, send};
+use eklypse_core::protocol::{Order, Shot, receive, send};
 use eklypse_games::{Library, illustrate};
 
 use crate::brain::{LibraryReply, LibraryTask};
@@ -27,6 +27,12 @@ pub fn recorder() {
         let mut out = out.lock().unwrap_or_else(PoisonError::into_inner);
         let _ = send(&mut *out, &report);
     });
+}
+
+/// Hace una captura de pantalla y termina.
+pub fn shot() -> io::Result<()> {
+    let Some(shot) = receive::<Shot>(BufReader::new(stdin())).next() else { return Ok(()) };
+    send(&mut stdout(), &eklypse_recorder::shoot(&shot))
 }
 
 /// Una sola tarea y termina.

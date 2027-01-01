@@ -28,6 +28,9 @@
 //! lista. Con `demas=llamada` el apagado está en una llamada, y con `demas=cambio` se
 //! apaga y se vuelve a encender con la captura en marcha.
 //!
+//! `entero=si` lo oye todo, como viene de fábrica: un tono sale por los altavoces de
+//! siempre y otro, en una llamada, por los segundos.
+//!
 //! `controles=si` dibuja encima el teclado y el ratón, y `controles=dos` guarda además
 //! otro vídeo sin ellos. Se comprueba que están donde toca, no qué se pulsa. Con
 //! `foto=archivo` guarda ese trozo de una imagen en la que nadie pulsa nada.
@@ -265,7 +268,7 @@ mod stage {
             if let Some(place) = place {
                 device = devices.Item(place)?;
             }
-            if how == "otros" {
+            if how.ends_with("otros") {
                 let main = device.GetId()?.to_string()?;
                 let mut rest = (0..devices.GetCount()?).filter_map(|i| devices.Item(i).ok());
                 let other = |d: &IMMDevice| {
@@ -274,7 +277,7 @@ mod stage {
                 device = rest.find(other).context("no hay otros altavoces")?;
             }
             let client: IAudioClient2 = device.Activate(CLSCTX_ALL, None)?;
-            if how == "llamada" {
+            if how.starts_with("llamada") {
                 client.SetClientProperties(&AudioClientProperties {
                     cbSize: size_of::<AudioClientProperties>() as u32,
                     // Windows la calla igual que a una llamada, pero sin bajar el
@@ -456,7 +459,15 @@ mod bench {
                 println!("pista «{name}»: {track}");
             }
             let game = String::new();
-            let clip = SavedClip { path, game, seconds: 1.0, bytes, recording: false, copy: None };
+            let clip = SavedClip {
+                path,
+                game,
+                seconds: 1.0,
+                bytes,
+                recording: false,
+                shot: false,
+                copy: None,
+            };
             return check("archivo", &clip, fps, true, false);
         }
         let folder = match get("salida") {
@@ -541,6 +552,11 @@ mod bench {
             singers.push(singer(&folder, VOICES[0], if rest == "llamada" { rest } else { "" })?);
             singers.push(singer(&folder, VOICES[1], "")?);
         }
+        let whole = get("entero") == "si";
+        if whole {
+            singers.push(singer(&folder, VOICES[0], "")?);
+            singers.push(singer(&folder, VOICES[1], "llamada-otros")?);
+        }
         let mut job = Job {
             window,
             pid,
@@ -552,7 +568,7 @@ mod bench {
             audio: Audio {
                 game: pid != 0,
                 mic: get("micro") == "si",
-                others: !rest.is_empty(),
+                others: whole || !rest.is_empty(),
                 separate: voices
                     || !call.is_empty()
                     || ["si", "llamada"].contains(&rest)
@@ -715,6 +731,7 @@ mod bench {
         // Con el equipo cargado puede fallar la imagen, y el sonido interesa igual.
         let sounds = match call {
             "" if voices => chosen(&heard),
+            "" if whole => everything(&heard),
             "" if !rest.is_empty() => others(&heard, rest == "cambio"),
             "" => Ok(()),
             _ => called(&heard),
@@ -886,6 +903,10 @@ mod bench {
             beeps.len(),
             offsets.iter().map(|d| d.round()).collect::<Vec<_>>()
         );
+        if std::env::args().any(|a| a == "entero=si") {
+            // En una sola pista, los tonos tapan los pitidos.
+            return Ok(());
+        }
         ensure!(offsets.len() >= 2, "no se oyen los pitidos");
         // Si faltaran trozos, cada pitido saldría partido en varios. Sin ventana no
         // hay destellos, pero el pitido sigue: cada vez puede sobrar alguno.
@@ -1058,6 +1079,22 @@ mod bench {
         let inside = beeps(call) / beeps(game);
         println!("  y en la de la llamada, {inside:.2}");
         ensure!(inside < 0.3, "el juego se cuela en la pista de la llamada");
+        Ok(())
+    }
+
+    /// Comprueba que se oye lo que suena por cada uno de los altavoces.
+    fn everything(tracks: &[(String, Heard)]) -> Result<()> {
+        let mix = tracks.first().map(|t| &t.1).context("sin sonido")?;
+        let n = mix.tones.len() - 1;
+        ensure!(n > 8, "las pistas son muy cortas");
+        for (i, name) in ["los de siempre", "los otros, en una llamada"].iter().enumerate() {
+            let mut all: Vec<f64> = mix.tones[1..n].iter().map(|t| t[i] * 1e3).collect();
+            all.sort_by(f64::total_cmp);
+            let (least, usual) = (all[all.len() / 4], all[all.len() / 2]);
+            println!("  por {name}: {usual:.2}, y casi siempre más de {least:.2}");
+            let once = f64::from(strength()) * 2.0;
+            ensure!(least > once * 0.6, "falta lo que suena por {name}");
+        }
         Ok(())
     }
 

@@ -11,6 +11,7 @@ use chrono::Local;
 use egui::{ColorImage, Context, Pos2, RawInput, ViewportCommand, pos2};
 use eklypse_core::controls::{Pressed, key, mouse};
 use eklypse_core::game::Origin;
+use eklypse_core::library::Library;
 use eklypse_core::profile::{AppSound, Codec, ColorSource, Emblem};
 use eklypse_core::protocol::{
     BufferStatus, Event, Phase, Request, SavedClip, Snapshot, Status, VideoInfo,
@@ -20,6 +21,7 @@ use eklypse_core::theme::Base;
 use eklypse_core::{Game, Profile, Rgb, palette};
 
 use crate::app::{App, Page};
+use crate::pages::clips::Place;
 use crate::pages::editor::Editor;
 use crate::pages::settings::Tab;
 use crate::shelf::{Clip, Picture};
@@ -241,6 +243,7 @@ pub fn furnish(ctx: &Context, app: &mut App) {
     for (i, (world, seconds, ago)) in made.into_iter().enumerate() {
         let game = game(world);
         let clip = Clip {
+            id: format!("demo-{i}"),
             path: format!("demo/clip {i}.mp4").into(),
             game: game.name.clone(),
             game_id: game.id.clone(),
@@ -251,19 +254,51 @@ pub fn furnish(ctx: &Context, app: &mut App) {
             size: (1920, 1080),
             hevc: false,
             controls: false,
+            shot: i % 5 == 4,
             wave: wave(i, seconds),
+            title: match i {
+                1 => "La remontada".into(),
+                4 => "Último salto".into(),
+                _ => String::new(),
+            },
         };
         let frame = paint(&WORLDS[world], 480, 270, i as f32 + 1.0);
         app.shelf.insert(ctx, Picture::Frame(clip.path.clone()), Some(frame));
         app.shelf.clips.push(clip);
     }
     app.shelf.loaded = true;
+    // Una vacía, que no se guarda en ningún sitio: la de verdad no se toca.
+    app.shelf.library = Library::default();
+    let library = &mut app.shelf.library;
+    library.last = "demo-2".into();
+    for (folder, ids) in [
+        ("Mejores jugadas", ["demo-0", "demo-2", "demo-5", "demo-9"].as_slice()),
+        ("Risas", &["demo-1", "demo-6"]),
+        ("Para el montaje", &["demo-3"]),
+    ] {
+        // Sin archivo detrás, no hay nada que pueda fallar.
+        let _ = library.put(ids.iter().copied(), folder);
+    }
+    let _ = library.set_favorite(["demo-1", "demo-3"], true);
     let page = app.demo_page();
     match page.as_str() {
         "editor" => {
             let clip = app.shelf.clips[2].clone();
             app.editor = Some(Editor::staged(ctx, clip));
         }
+        "full" => {
+            let clip = app.shelf.clips[2].clone();
+            let mut editor = Editor::staged(ctx, clip);
+            editor.full = true;
+            app.editor = Some(editor);
+        }
+        "shot" => {
+            let clip = app.shelf.clips[4].clone();
+            app.editor = Some(Editor::open(ctx, clip));
+        }
+        "folder" => app.clips.wanted.place = Place::Folder("Mejores jugadas".into()),
+        "picked" => app.clips.pick_first(3),
+        "update" => app.updater.stage = crate::update::Stage::sample(),
         "games" => app.games.chosen = Some(game(1).id),
         "controls" => {
             app.settings.tab = Tab::Controls;
@@ -308,6 +343,30 @@ fn status(phase: Phase, seconds: usize, recording: Option<f32>, whole: bool) -> 
     }
 }
 
+/// El instalador, sin instalar nada.
+pub fn setup(demo: &Demo) -> crate::setup::Options {
+    use crate::setup::{Choice, Job, Options};
+    if let Some(locale) = &demo.locale {
+        Language::Auto.apply(locale);
+    }
+    let job = match demo.page.as_str() {
+        "setup-update" => Job::Update,
+        "setup-remove" => Job::Remove,
+        _ => Job::Install,
+    };
+    Options {
+        job,
+        dir: r"C:\Programas\Eklypse".into(),
+        choice: Choice { desktop: true, startup: false, data: false },
+        work: Box::new(|_| {
+            thread::sleep(Duration::from_secs(2));
+            Ok(())
+        }),
+        open: Box::new(|| {}),
+        demo: Some(demo.clone()),
+    }
+}
+
 /// Hace de proceso central con respuestas de mentira.
 pub fn link(ctx: &Context, demo: &Demo) -> Link {
     if let Some(locale) = &demo.locale {
@@ -323,6 +382,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
         _ => {}
     }
     let mut whole = demo.page == "desktop";
+    let page = demo.page.clone();
     let (events, inbox) = channel();
     let (requests, orders) = channel::<Request>();
     let ctx = ctx.clone();
@@ -358,6 +418,8 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
             games: (0..WORLDS.len()).map(game).collect(),
             ..Snapshot::default()
         };
+        world.settings.news = page == "news";
+        world.settings.tips = page == "tip";
         let (mut seconds, mut phase, mut recording) = (47, Phase::Capturing, None::<f32>);
         world.status = status(phase, seconds, recording, whole);
         let _ = events.send(Event::Snapshot(Box::new(world.clone())));
@@ -370,6 +432,7 @@ pub fn link(ctx: &Context, demo: &Demo) -> Link {
                         seconds: 30.0,
                         bytes: 53_000_000,
                         recording: false,
+                        shot: false,
                         copy: None,
                     };
                     let _ = events.send(Event::Saved(Box::new(clip)));

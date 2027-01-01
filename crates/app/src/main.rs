@@ -2,7 +2,10 @@
 //!
 //! - Sin argumentos: abre la ventana, arrancando el proceso central si hace falta.
 //! - `--background`: solo el proceso central, como al iniciar sesión.
-//! - `--recorder`, `--ui`, `--library`: los hijos que lanza el central.
+//! - `--recorder`, `--shot`, `--ui`, `--library`: los hijos que lanza el central.
+//! - `--install`, o llamarse «…Setup.exe»: la ventana que lo instala. Con `--quiet` no
+//!   pregunta nada.
+//! - `--uninstall`: lo contrario.
 //! - `--demo [página]`: la ventana con datos inventados. Con `--shot archivo`
 //!   guarda una captura y se cierra; así se hacen las del README. Con `--film
 //!   carpeta` guarda las animaciones de la página, fotograma a fotograma.
@@ -20,7 +23,10 @@ use eklypse_core::paths::Paths;
 
 fn main() -> anyhow::Result<()> {
     let paths = Paths::discover();
-    let mode = std::env::args().nth(1).unwrap_or_default();
+    let mut mode = std::env::args().nth(1).unwrap_or_default();
+    if is_setup() && matches!(mode.as_str(), "" | "--quiet") {
+        mode = "--install".into();
+    }
     match mode.as_str() {
         "--recorder" => {
             logger::start(&paths.log(), "grabador", false);
@@ -30,10 +36,16 @@ fn main() -> anyhow::Result<()> {
             logger::start(&paths.log(), "biblioteca", false);
             helper::library(&paths)?;
         }
+        "--shot" => {
+            logger::start(&paths.log(), "captura", false);
+            helper::shot()?;
+        }
         "--ui" => {
             logger::start(&paths.log(), "ventana", false);
             window(paths, None)?;
         }
+        "--install" => setup(paths, false)?,
+        "--uninstall" => setup(paths, true)?,
         "--demo" => window(Paths::under(&std::env::temp_dir().join("eklypse-demo")), Some(demo()))?,
         "" | "--background" => central(paths, mode.is_empty())?,
         _ => {
@@ -44,6 +56,67 @@ fn main() -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+/// El instalador es este mismo programa con otro nombre.
+fn is_setup() -> bool {
+    let exe = std::env::current_exe().unwrap_or_default();
+    exe.file_stem().is_some_and(|n| n.to_string_lossy().to_lowercase().contains("setup"))
+}
+
+#[cfg(windows)]
+fn setup(paths: Paths, remove: bool) -> anyhow::Result<()> {
+    use eklypse_core::store::Store;
+    use eklypse_ui::setup::{Choice, Job, Options};
+    use win::install::{self, Places};
+
+    logger::start(&paths.log(), "instalador", false);
+    let places = Places::discover()?;
+    let store = Store::new(&paths.config);
+    let fresh = brain::never_opened(&paths);
+    let settings = store.load_settings();
+    settings.language.apply(&win::locale());
+    let (dir, exe, startup) = (places.dir.clone(), places.exe(), settings.autostart);
+    let work = move |choice: &Choice| -> std::io::Result<()> {
+        install::close(&paths.config)?;
+        if remove {
+            places.remove()?;
+            return if choice.data { install::forget(&paths) } else { Ok(()) };
+        }
+        places.install(&std::env::current_exe()?, choice.desktop)?;
+        let mut settings = store.load_settings();
+        if settings.autostart != choice.startup {
+            settings.autostart = choice.startup;
+            // Que al abrirlo por primera vez no parezca que viene de otra versión.
+            if fresh {
+                settings.move_to(eklypse_core::news::VERSION, true);
+            }
+            store.save_settings(&settings)?;
+        }
+        Ok(())
+    };
+    let job = match (remove, fresh) {
+        (true, _) => Job::Remove,
+        (false, true) => Job::Install,
+        (false, false) => Job::Update,
+    };
+    let choice = Choice { desktop: true, startup, data: false };
+    if std::env::args().any(|a| a == "--quiet") {
+        return Ok(work(&choice)?);
+    }
+    let open = move || {
+        if let Err(e) = install::launch(&exe) {
+            log::error!("no se pudo abrir: {e}");
+        }
+    };
+    let options =
+        Options { job, dir, choice, work: Box::new(work), open: Box::new(open), demo: None };
+    eklypse_ui::setup::run(options).map_err(|e| anyhow::anyhow!("sin ventana: {e}"))
+}
+
+#[cfg(not(windows))]
+fn setup(_: Paths, _: bool) -> anyhow::Result<()> {
+    anyhow::bail!("fuera de Windows no hay instalador")
 }
 
 fn window(paths: Paths, demo: Option<eklypse_ui::Demo>) -> anyhow::Result<()> {
@@ -132,9 +205,15 @@ fn demo() -> eklypse_ui::Demo {
 
 #[cfg(windows)]
 fn central(paths: Paths, open: bool) -> anyhow::Result<()> {
-    let Some(_single) = win::claim(&paths.config, open) else { return Ok(()) };
+    let Some(single) = win::claim(&paths.config, open) else { return Ok(()) };
     logger::start(&paths.log(), "central", true);
-    win::run(|locale| brain::Brain::new(paths, locale), open)
+    win::install::sweep();
+    let restart = win::run(|locale| brain::Brain::new(paths, locale), open)?;
+    drop(single);
+    if restart {
+        win::install::launch(&std::env::current_exe()?)?;
+    }
+    Ok(())
 }
 
 #[cfg(not(windows))]

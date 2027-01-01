@@ -48,6 +48,11 @@ impl Paths {
         self.cache.join("eklypse.log")
     }
 
+    /// La versión nueva recién descargada, hasta que ocupa su sitio.
+    pub fn update(&self) -> PathBuf {
+        self.cache.join("update").join("eklypse.exe")
+    }
+
     /// Carpeta de clips si el perfil no indica otra.
     pub fn default_clips() -> PathBuf {
         dirs::video_dir()
