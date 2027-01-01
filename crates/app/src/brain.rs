@@ -1194,7 +1194,7 @@ mod tests {
         let kept = b.root.join("backups/0.2.0/profiles/principal/profile.toml");
         assert_eq!(std::fs::read_to_string(kept).unwrap(), old);
         assert!(
-            !Brain::new(b.brain.paths.clone(), String::new()).take().contains(&Effect::Upgraded)
+            !Brain::new(b.brain.paths.clone(), "es-ES".into()).take().contains(&Effect::Upgraded)
         );
     }
 
@@ -1419,7 +1419,7 @@ mod tests {
                 .iter()
                 .any(|e| matches!(e, Effect::Library(t) if !t.scan && t.games.len() == 1))
         );
-        let again = Brain::new(b.brain.paths.clone(), String::new());
+        let again = Brain::new(b.brain.paths.clone(), "es-ES".into());
         assert!(again.library.games().iter().any(|g| g.name == "Roblox"));
     }
 
